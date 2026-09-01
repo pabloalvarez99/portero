@@ -1,0 +1,24 @@
+<!doctype html>
+<meta charset="utf-8"/>
+<title>Visitor</title>
+<meta name="viewport" content="width=device-width,initial-scale=1"/>
+<style>body{font:16px system-ui;max-width:40rem;margin:2rem auto;padding:0 1rem}button{padding:.6rem 1rem}</style>
+<h1>Call unit</h1>
+<p>Plaque QR opens this page. Authorization QR is a different <code>#</code> fragment.</p>
+<div id="out"></div>
+<script>
+const hash = location.hash.slice(1);
+const out = document.getElementById('out');
+if (hash) {
+  out.textContent = 'Authorization JWS present (not logged). Present to reader / MQTT qr command.';
+} else {
+  fetch('/v1/public/sites/lab/directory').then(r=>r.json()).then(j=>{
+    (j.data||[]).forEach(u=>{
+      const b=document.createElement('button');
+      b.textContent=u.label+' · '+u.unit_token.slice(0,8);
+      b.onclick=()=>alert('WebRTC stub — LiveKit v1.5 wiring. unit_token='+u.unit_token);
+      out.appendChild(b);
+    });
+  });
+}
+</script>

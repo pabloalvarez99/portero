@@ -1,0 +1,11 @@
+name: ci
+on: [push]
+jobs:
+  deny-biometrics:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: deny face/biometric feature on
+        run: |
+          grep -R "biometrics.*true" --exclude-dir=.git && exit 1 || true
+          ! grep -R "facial" --include='*.go' . | grep -v Disabled || true
