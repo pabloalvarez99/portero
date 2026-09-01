@@ -20,6 +20,8 @@ Lea **`docs/coquimbo.md`**. Referentes ButterflyMX / 1VALET / Carson: **`docs/re
 
 Placa QR del hall: http://localhost:8080/?site=lab (visitante sin app).
 
+Hardware de reja/portón (persona y auto): **`docs/hardware-portones.md`**.
+
 ## Qué hace el software
 App residente (sesión Bearer): abrir puerta, QR visitante 30 min sin nombre, revocar, directorio opaco. API + borde con ledger `jti` (un uso).
 

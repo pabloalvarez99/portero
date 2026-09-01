@@ -38,7 +38,7 @@ Inspiración **ButterflyMX QR plaque** (barato de instalar) + **Kisi** (permisos
 ## Instalación mínima (día 1 en terreno)
 
 1. Foto del portón, tipo de chapa (eléctrica / maglock / abre-portón).
-2. Relé en lado seguro + UPS chico. **El incendio no pasa por nuestra app.**
+2. Relé en lado seguro + UPS chico. **El incendio no pasa por nuestra app.** Hardware detallado: [`hardware-portones.md`](hardware-portones.md) (peatonal vs vehicular, bornes BOT/PUSH, fotocélulas).
 3. Placa QR `https://i.example.cl/s/SLUG` (en piloto: `http://IP-LAN:8080/?site=SLUG`).
 4. CSV de unidades (número / torre). **Sin nombres** en el directorio público si el reglamento no lo permite.
 5. 5 residentes beta con la APK sideload. El resto entra cuando Play Store esté.
