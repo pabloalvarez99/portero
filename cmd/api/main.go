@@ -20,6 +20,7 @@ import (
 	"golang.org/x/crypto/bcrypt"
 
 	"github.com/portero/portero/internal/auth"
+	"github.com/portero/portero/internal/calls"
 	"github.com/portero/portero/internal/directory"
 	"github.com/portero/portero/internal/httpx"
 	"github.com/portero/portero/internal/keys"
@@ -40,6 +41,7 @@ func main() {
 		seed(ctx, db)
 	}
 	sess := auth.NewStore(12 * time.Hour)
+	rings := calls.New()
 	priv, err := keys.LoadOrGenerate()
 	if err != nil {
 		log.Fatal(err)
@@ -101,6 +103,52 @@ func main() {
 			out = append(out, directory.FromRow(tok.String(), label))
 		}
 		httpx.JSON(w, r, 200, out)
+	})
+	mux.HandleFunc("POST /v1/public/sites/{slug}/calls", func(w http.ResponseWriter, r *http.Request) {
+		var in struct{ UnitToken string `json:"unit_token"` }
+		_ = json.NewDecoder(r.Body).Decode(&in)
+		if in.UnitToken == "" {
+			httpx.Err(w, r, 400, "bad_request", "unit_token")
+			return
+		}
+		slug := r.PathValue("slug")
+		var label string
+		err := db.QueryRow(r.Context(), `SELECT u.label FROM units u JOIN sites s ON s.id=u.site_id WHERE s.slug=$1 AND u.directory_token::text=$2 AND u.dnd=false`, slug, in.UnitToken).Scan(&label)
+		if err != nil {
+			httpx.Err(w, r, 404, "not_found", "unit")
+			return
+		}
+		c := rings.Ring(slug, in.UnitToken, label)
+		httpx.JSON(w, r, 201, c)
+	})
+	mux.HandleFunc("GET /v1/public/calls/{id}", func(w http.ResponseWriter, r *http.Request) {
+		c, err := rings.Get(r.PathValue("id"))
+		if err != nil {
+			httpx.Err(w, r, 404, "not_found", "call")
+			return
+		}
+		httpx.JSON(w, r, 200, c)
+	})
+	mux.HandleFunc("GET /v1/calls", func(w http.ResponseWriter, r *http.Request) {
+		if _, ok := requireSession(w, r, sess); !ok {
+			return
+		}
+		httpx.JSON(w, r, 200, rings.Ringing())
+	})
+	mux.HandleFunc("POST /v1/calls/{id}/unlock", func(w http.ResponseWriter, r *http.Request) {
+		if _, ok := requireSession(w, r, sess); !ok {
+			return
+		}
+		c, err := rings.Set(r.PathValue("id"), "answered")
+		if err != nil {
+			httpx.Err(w, r, 404, "not_found", "call")
+			return
+		}
+		if mq != nil && mq.IsConnected() {
+			payload, _ := json.Marshal(map[string]any{"cmd": "unlock", "door": "door_lobby_a", "ttl_s": 15})
+			mq.Publish("sites/site_lab/gateways/edge-lab-01/commands", 1, false, payload).Wait()
+		}
+		httpx.JSON(w, r, 202, map[string]any{"call": c, "door": "door_lobby_a"})
 	})
 	mux.HandleFunc("POST /v1/invites", func(w http.ResponseWriter, r *http.Request) {
 		if _, ok := requireSession(w, r, sess); !ok {
@@ -281,7 +329,9 @@ func migrate(ctx context.Context, db *pgxpool.Pool) {
 func seed(ctx context.Context, db *pgxpool.Pool) {
 	_, _ = db.Exec(ctx, `INSERT INTO orgs(id,name) VALUES('00000000-0000-0000-0000-000000000001','Lab Org') ON CONFLICT DO NOTHING`)
 	_, _ = db.Exec(ctx, `INSERT INTO sites(id,org_id,slug,name) VALUES('site_lab','00000000-0000-0000-0000-000000000001','lab','Lab 100') ON CONFLICT DO NOTHING`)
-	_, _ = db.Exec(ctx, `INSERT INTO units(org_id,site_id,label) SELECT '00000000-0000-0000-0000-000000000001','site_lab','Unidad' WHERE NOT EXISTS (SELECT 1 FROM units WHERE site_id='site_lab')`)
+	_, _ = db.Exec(ctx, `INSERT INTO sites(id,org_id,slug,name) VALUES('site_coquimbo','00000000-0000-0000-0000-000000000001','coquimbo','Condominio piloto Coquimbo') ON CONFLICT DO NOTHING`)
+	_, _ = db.Exec(ctx, `INSERT INTO units(org_id,site_id,label) SELECT '00000000-0000-0000-0000-000000000001','site_lab','Unidad 12' WHERE NOT EXISTS (SELECT 1 FROM units WHERE site_id='site_lab')`)
+	_, _ = db.Exec(ctx, `INSERT INTO units(org_id,site_id,label) SELECT '00000000-0000-0000-0000-000000000001','site_coquimbo','Unidad 101' WHERE NOT EXISTS (SELECT 1 FROM units WHERE site_id='site_coquimbo')`)
 	_, _ = db.Exec(ctx, `INSERT INTO doors(id,org_id,site_id,zone_code,class) VALUES('door_lobby_a','00000000-0000-0000-0000-000000000001','site_lab','lobby-main','perimeter') ON CONFLICT DO NOTHING`)
 	_, _ = db.Exec(ctx, `INSERT INTO gateways(id,org_id,site_id,role) VALUES('edge-lab-01','00000000-0000-0000-0000-000000000001','site_lab','active') ON CONFLICT DO NOTHING`)
 	_, _ = db.Exec(ctx, `INSERT INTO zones(code,site_id,org_id) VALUES('lobby-main','site_lab','00000000-0000-0000-0000-000000000001') ON CONFLICT DO NOTHING`)

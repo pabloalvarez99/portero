@@ -62,6 +62,19 @@ class Api(private val base: String = BuildConfig.API_BASE) {
 
     fun directory(): List<UnitEntry> = parseDirectoryBody(get("/v1/public/sites/lab/directory"))
 
+    fun ringing(): List<JSONObject> {
+        val arr = JSONObject(getAuthed("/v1/calls")).optJSONArray("data") ?: JSONArray()
+        return buildList { for (i in 0 until arr.length()) add(arr.getJSONObject(i)) }
+    }
+
+    fun answerCall(id: String): String = post("/v1/calls/$id/unlock", "{}")
+
+    private fun getAuthed(path: String): String {
+        val b = Request.Builder().url("$base$path").get()
+        b.header("Authorization", "Bearer ${token.orEmpty()}")
+        return exec(b.build())
+    }
+
     private fun get(path: String): String =
         exec(Request.Builder().url("$base$path").get().build())
 

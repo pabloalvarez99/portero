@@ -1,0 +1,82 @@
+package calls
+
+import (
+	"errors"
+	"sync"
+	"time"
+
+	"github.com/google/uuid"
+)
+
+var ErrNotFound = errors.New("call not found")
+
+type Call struct {
+	ID        string    `json:"id"`
+	SiteSlug  string    `json:"site_slug"`
+	UnitToken string    `json:"unit_token"`
+	Label     string    `json:"label"`
+	Status    string    `json:"status"` // ringing, answered, declined, expired
+	CreatedAt time.Time `json:"created_at"`
+}
+
+type Store struct {
+	mu sync.Mutex
+	m  map[string]Call
+}
+
+func New() *Store { return &Store{m: map[string]Call{}} }
+
+func (s *Store) Ring(site, token, label string) Call {
+	c := Call{
+		ID: uuid.NewString(), SiteSlug: site, UnitToken: token, Label: label,
+		Status: "ringing", CreatedAt: time.Now(),
+	}
+	s.mu.Lock()
+	s.m[c.ID] = c
+	s.mu.Unlock()
+	return c
+}
+
+func (s *Store) Get(id string) (Call, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	c, ok := s.m[id]
+	if !ok {
+		return Call{}, ErrNotFound
+	}
+	if c.Status == "ringing" && time.Since(c.CreatedAt) > 90*time.Second {
+		c.Status = "expired"
+		s.m[id] = c
+	}
+	return c, nil
+}
+
+func (s *Store) Set(id, status string) (Call, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	c, ok := s.m[id]
+	if !ok {
+		return Call{}, ErrNotFound
+	}
+	c.Status = status
+	s.m[id] = c
+	return c, nil
+}
+
+func (s *Store) Ringing() []Call {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var out []Call
+	now := time.Now()
+	for id, c := range s.m {
+		if c.Status == "ringing" && now.Sub(c.CreatedAt) > 90*time.Second {
+			c.Status = "expired"
+			s.m[id] = c
+			continue
+		}
+		if c.Status == "ringing" {
+			out = append(out, c)
+		}
+	}
+	return out
+}

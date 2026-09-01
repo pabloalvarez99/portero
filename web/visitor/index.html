@@ -1,24 +1,64 @@
 <!doctype html>
 <meta charset="utf-8"/>
-<title>Visitor</title>
+<title>Portería · Visita</title>
 <meta name="viewport" content="width=device-width,initial-scale=1"/>
-<style>body{font:16px system-ui;max-width:40rem;margin:2rem auto;padding:0 1rem}button{padding:.6rem 1rem}</style>
-<h1>Call unit</h1>
-<p>Plaque QR opens this page. Authorization QR is a different <code>#</code> fragment.</p>
-<div id="out"></div>
+<style>
+  :root { font-family: system-ui, sans-serif; color: #111; }
+  body { max-width: 28rem; margin: 0 auto; padding: 1.25rem; }
+  h1 { font-size: 1.35rem; margin: 0 0 .25rem; }
+  p, .muted { color: #555; font-size: .95rem; }
+  input { width: 100%; box-sizing: border-box; padding: .7rem; margin: .5rem 0 1rem; font-size: 1rem; }
+  button { width: 100%; padding: .85rem; margin: .35rem 0; font-size: 1rem; border: 0; background: #111; color: #fff; border-radius: 8px; }
+  button.ghost { background: #eee; color: #111; }
+  .card { border: 1px solid #ddd; border-radius: 10px; padding: .85rem; margin: .4rem 0; }
+</style>
+<h1>Hall del edificio</h1>
+<p class="muted">Escanee la placa. No instale ninguna app. El código de visita (pase QR) es otro enlace.</p>
+<input id="q" placeholder="Buscar unidad (ej. 12, Torre A)…" />
+<div id="list"></div>
+<div id="call"></div>
 <script>
+const params = new URLSearchParams(location.search);
+const site = params.get('site') || (location.pathname.match(/\/s\/([^/]+)/)||[])[1] || 'lab';
 const hash = location.hash.slice(1);
-const out = document.getElementById('out');
+const list = document.getElementById('list');
+const callEl = document.getElementById('call');
 if (hash) {
-  out.textContent = 'Authorization JWS present (not logged). Present to reader / MQTT qr command.';
+  document.querySelector('h1').textContent = 'Pase de visita';
+  callEl.textContent = 'Muestre este código en el lector. No contiene su nombre.';
 } else {
-  fetch('/v1/public/sites/lab/directory').then(r=>r.json()).then(j=>{
-    (j.data||[]).forEach(u=>{
-      const b=document.createElement('button');
-      b.textContent=u.label+' · '+u.unit_token.slice(0,8);
-      b.onclick=()=>alert('WebRTC stub — LiveKit v1.5 wiring. unit_token='+u.unit_token);
-      out.appendChild(b);
-    });
+  let units = [];
+  fetch('/v1/public/sites/' + site + '/directory').then(r => r.json()).then(j => {
+    units = j.data || [];
+    render('');
   });
+  document.getElementById('q').oninput = e => render(e.target.value);
+  function render(q) {
+    const qq = (q||'').toLowerCase();
+    list.innerHTML = '';
+    units.filter(u => (u.label||'').toLowerCase().includes(qq) || (u.unit_token||'').includes(qq))
+      .forEach(u => {
+        const b = document.createElement('button');
+        b.className = 'ghost';
+        b.textContent = 'Llamar · ' + u.label;
+        b.onclick = () => ring(u);
+        list.appendChild(b);
+      });
+  }
+  async function ring(u) {
+    const res = await fetch('/v1/public/sites/' + site + '/calls', {
+      method: 'POST', headers: {'content-type':'application/json'},
+      body: JSON.stringify({unit_token: u.unit_token})
+    });
+    const j = await res.json();
+    const c = j.data;
+    callEl.innerHTML = '<div class="card">Llamando a ' + u.label + '… el residente ve la llamada en la app.</div>';
+    const t = setInterval(async () => {
+      const s = await fetch('/v1/public/calls/' + c.id).then(r => r.json());
+      const st = s.data && s.data.status;
+      if (st === 'answered') { clearInterval(t); callEl.innerHTML = '<div class="card">Puerta abierta. Pase.</div>'; }
+      if (st === 'declined' || st === 'expired') { clearInterval(t); callEl.innerHTML = '<div class="card">Sin respuesta. Intente de nuevo.</div>'; }
+    }, 1500);
+  }
 }
 </script>

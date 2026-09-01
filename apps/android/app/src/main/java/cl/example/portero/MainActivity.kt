@@ -90,6 +90,13 @@ class ResidentViewModel : ViewModel() {
         _ui.value = _ui.value.copy(units = d, status = "Directorio opaco · ${d.size} unidades")
     }
 
+    fun ringing() = run("Llamadas…") {
+        val n = api.ringing().size
+        _ui.value = _ui.value.copy(status = if (n == 0) "Sin llamadas" else "$n visita(s) en el hall — use Abrir puerta o Atender")
+        api.ringing().firstOrNull()?.let { api.answerCall(it.getString("id")) }
+        if (n > 0) _ui.value = _ui.value.copy(status = "Visita atendida · puerta enviada")
+    }
+
     private fun run(msg: String, block: () -> Unit) {
         viewModelScope.launch {
             _ui.value = _ui.value.copy(busy = true, status = msg)
@@ -135,6 +142,9 @@ fun ProductScreen(vm: ResidentViewModel) {
             }
             OutlinedButton(onClick = { vm.loadDirectory() }, enabled = !s.busy, modifier = Modifier.fillMaxWidth()) {
                 Text("Directorio del edificio")
+            }
+            Button(onClick = { vm.ringing() }, enabled = !s.busy, modifier = Modifier.fillMaxWidth()) {
+                Text("Atender visita en el hall")
             }
         }
         Text(s.status)
