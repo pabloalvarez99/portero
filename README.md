@@ -1,29 +1,35 @@
-# Acceso residencial v1.0.0
+# Empieza aquí — Acceso de condominio (laboratorio)
 
-Producto de software (SaaS) para conserjería y control de acceso en condominios. **El hardware se cotiza aparte.** Nombre interno de trabajo; no es marca registrada.
+**No está en producción.** Esto corre en un PC de prueba. No hay edificios reales de Coquimbo en la nube. No hay Play Store. Versión de software: 1.0.0.
 
-## Operador (sin ser desarrollador)
+Manual largo, en español, para comité / residente / visitante / electricista: **[`docs/EMPIEZA-AQUI.md`](docs/EMPIEZA-AQUI.md)**.
 
-Lea **`docs/OPERATOR.md`**. Precio de lista: **`docs/pricing.md`**. Términos / privacidad: `docs/terms.md`, `docs/privacy.md`.
+---
 
-```bat
-docker compose up --build -d
-```
+## Camino numerado (1 al 10)
 
-- Salud: http://localhost:8080/healthz
-- Usuario: `operator@site.local` / `ChangeMe!23`
-- App Android: `apps/android/portero-resident-debug.apk`
+1. **Qué es:** timbre inteligente. El visitante usa la **placa** QR (web, sin app), llama; el **residente** abre en el celular. Un **relé** hace clic. El **conserje** no se despide. El **incendio** no lo apaga esta app.
+2. **Quién:** **comité** (paga), **residente** (app), **visitante** (placa o **pase** de 30 min, sin su nombre), **electricista** (cables).
+3. **Prender:** Docker Desktop → en esta carpeta `docker compose up --build -d`.
+4. **¿Está vivo?** http://localhost:8080/healthz → `"ok": true`, `"biometrics": false` (**healthz**).
+5. **Entrar (laboratorio):** **`operator@site.local`** / `ChangeMe!23` — admin http://localhost:8080/admin/ — placa http://localhost:8080/?site=lab
+6. **Dos QR:** **placa** = llamar (no es llave). **Pase** = QR temporal que sí puede abrir.
+7. **Peatonal:** chapa 12/24 V + relé. **Vehicular:** bornes **BOT** / **PUSH** del motor (Nice, PPA, etc.) + relé. Sin **fotocélulas**, el auto **solo abre**, no cierra. Detalle: `docs/hardware-portones.md`.
+8. **Coquimbo:** un edificio, **piloto 30 días**, un portón. `docs/coquimbo.md`.
+9. **Precio de lista:** **CLP 2.900** / departamento / mes (mín. 20) + CLP 250.000 puesta en marcha. Hardware aparte. `docs/pricing.md`.
+10. **Siguiente:** permiso del comité por escrito. No más pantallas en el emulador hasta que un portón real tenga placa.
 
-## Coquimbo (cómo vender el primer edificio)
+---
 
-Lea **`docs/coquimbo.md`**. Referentes ButterflyMX / 1VALET / Carson: **`docs/referentes.md`**.
+## Glosario de una línea
 
-Placa QR del hall: http://localhost:8080/?site=lab (visitante sin app).
+| Palabra | Significado |
+|---|---|
+| compose | Receta Docker que prende API, base de datos y borde |
+| healthz | Página que dice si el servidor está vivo |
+| relé | Interruptor que imita el botón del conserje |
+| placa | Cartel QR fijo en el hall |
+| pase | QR de visita que caduca |
+| SaaS | Software de suscripción; **no** incluye el fierro del portón |
 
-Hardware de reja/portón (persona y auto): **`docs/hardware-portones.md`**.
-
-## Qué hace el software
-App residente (sesión Bearer): abrir puerta, QR visitante 30 min sin nombre, revocar, directorio opaco. API + borde con ledger `jti` (un uso).
-
-## Qué no incluye
-Cerraduras, HID, 2N, cámaras, Play Store, biometría, guardia 24/7.
+Código: https://github.com/pabloalvarez99/portero
