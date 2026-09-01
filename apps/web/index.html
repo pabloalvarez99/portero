@@ -1,0 +1,58 @@
+<!doctype html>
+<html lang="es">
+<head>
+  <meta charset="utf-8"/>
+  <meta name="viewport" content="width=device-width, initial-scale=1"/>
+  <title>Acceso residencial — portería digital para condominios</title>
+  <meta name="description" content="Placa QR, app del residente y apertura remota. Piloto en Coquimbo. Hardware de portón aparte."/>
+  <link rel="stylesheet" href="/styles.css"/>
+</head>
+<body>
+  <header class="top">
+    <div class="wrap">
+      <a class="brand" href="/">Acceso residencial</a>
+      <nav>
+        <a href="#producto">Producto</a>
+        <a href="#precio">Precio</a>
+        <a href="/visita/?site=lab">Demo visita</a>
+        <a href="/admin/">Comité</a>
+      </nav>
+    </div>
+  </header>
+  <main class="wrap">
+    <div class="hero">
+      <span class="badge">Piloto Coquimbo · laboratorio técnico</span>
+      <h1>El visitante escanea. El residente abre.</h1>
+      <p>Portería digital para condominios: placa QR en el hall (sin app para la visita), pase temporal, bitácora y un relé en el portón peatonal o vehicular. El conserje no se elimina. La salida de incendio no pasa por esta app.</p>
+      <p>
+        <a class="cta" href="/visita/?site=lab">Probar placa de visita</a>
+        <a class="cta ghost" href="https://github.com/pabloalvarez99/portero">Código</a>
+      </p>
+    </div>
+    <div class="note"><strong>No está en producción como servicio de edificio.</strong> Esta web es la cara comercial y de demostración. Abrir un portón real requiere el API + relé en el recinto (Docker / edge), no solo Vercel.</div>
+    <section id="producto">
+      <h2>Qué incluye</h2>
+      <div class="row">
+        <div class="card"><h3>Comité</h3><p>Permiso, precio y bitácora. No programa ni cablea 220&nbsp;V.</p></div>
+        <div class="card"><h3>Residente</h3><p>App: abrir, pase de 30 min, revocar, atender visita en el hall.</p></div>
+        <div class="card"><h3>Visitante</h3><p>Placa QR → web. Directorio opaco (Unidad 12), sin nombres ni teléfonos.</p></div>
+        <div class="card"><h3>Electricista</h3><p>Relé contacto seco. Peatonal: chapa 12/24&nbsp;V. Vehicular: bornes BOT/PUSH. Fotocélulas o solo abrir.</p></div>
+      </div>
+      <p>Inspirado en ButterflyMX (placa), Kisi (permisos) y Carson (humano para excepciones, no el día 1).</p>
+    </section>
+    <section id="precio">
+      <h2>Lista de precios (software)</h2>
+      <table>
+        <tr><th>Ítem</th><th>Lista</th></tr>
+        <tr><td>SaaS</td><td><strong>CLP 2.900</strong> / departamento / mes (mín. 20)</td></tr>
+        <tr><td>Puesta en marcha</td><td>CLP 250.000 una vez</td></tr>
+        <tr><td>Cerradura, motor, relé, instalación</td><td>Cotiza el electricista · no incluido</td></tr>
+      </table>
+      <p class="muted">IVA no incluido. Piloto 30 días en un acceso. Contrato con la comunidad (Ley 21.442).</p>
+    </section>
+  </main>
+  <footer>
+    <div class="wrap">Nombre de trabajo, no marca registrada. Biometría desactivada. <a href="https://github.com/pabloalvarez99/portero/blob/main/docs/EMPIEZA-AQUI.md">Manual</a></div>
+  </footer>
+</body>
+</html>

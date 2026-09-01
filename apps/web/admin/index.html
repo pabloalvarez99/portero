@@ -1,0 +1,42 @@
+<!doctype html>
+<html lang="es">
+<head>
+  <meta charset="utf-8"/>
+  <meta name="viewport" content="width=device-width, initial-scale=1"/>
+  <title>Comité · operador</title>
+  <link rel="stylesheet" href="/styles.css"/>
+</head>
+<body>
+  <header class="top"><div class="wrap"><a class="brand" href="/">Acceso residencial</a></div></header>
+  <div class="narrow">
+    <h1>Comité / operador</h1>
+    <p class="muted">Sesión del laboratorio. En Vercel, el login solo funciona si configura el API del recinto.</p>
+    <input id="email" value="operator@site.local"/>
+    <input id="pw" type="password" value="ChangeMe!23"/>
+    <button id="login">Entrar</button>
+    <button id="inv" class="ghost" disabled>Crear pase 30 min</button>
+    <pre id="r" class="muted"></pre>
+  </div>
+  <script>
+    const API = window.PORTERO_API || "";
+    let token = "";
+    const r = document.getElementById("r");
+    if (!API) r.textContent = "Sin API en este deploy. Use Docker en el PC del edificio para pases reales.";
+    document.getElementById("login").onclick = async () => {
+      if (!API) return;
+      const res = await fetch(API + "/v1/auth/login", {method:"POST", headers:{"content-type":"application/json"},
+        body: JSON.stringify({email: email.value, password: pw.value})});
+      const j = await res.json();
+      token = j.data && j.data.token;
+      r.textContent = token ? "Sesión ok" : JSON.stringify(j);
+      inv.disabled = !token;
+    };
+    document.getElementById("inv").onclick = async () => {
+      const res = await fetch(API + "/v1/invites", {method:"POST",
+        headers:{"content-type":"application/json","authorization":"Bearer "+token},
+        body: JSON.stringify({site_id:"site_lab", doors:["door_lobby_a"], zn:["lobby-main"], ttl_min:30, cls:"visitor"})});
+      r.textContent = JSON.stringify(await res.json(), null, 2);
+    };
+  </script>
+</body>
+</html>

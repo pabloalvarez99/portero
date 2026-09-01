@@ -22,6 +22,7 @@ También el residente puede mandar un **pase de visita** (otro QR, de 30 minutos
 ### Esto NO es
 
 - **No está en producción.** Corre en un computador de prueba (laboratorio). Ningún edificio de Coquimbo lo usa todavía como servicio oficial en la nube de Chile.
+- Sitio web público (solo vitrina): https://acceso-residencial-one.vercel.app — **no mueve rejas**. Las rejas las mueve el API + relé en el recinto.
 - No es Play Store todavía (la app se instala a mano en el piloto).
 - No es gastos comunes, no es ComunidadFeliz, no es una cámara mágica, no es reconocimiento de caras.
 - **No es un guardia.** El software no pelea, no apaga un incendio, no llama a la ambulancia.

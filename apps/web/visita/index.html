@@ -1,0 +1,65 @@
+<!doctype html>
+<html lang="es">
+<head>
+  <meta charset="utf-8"/>
+  <meta name="viewport" content="width=device-width, initial-scale=1"/>
+  <title>Hall · visita</title>
+  <link rel="stylesheet" href="/styles.css"/>
+</head>
+<body>
+  <header class="top"><div class="wrap"><a class="brand" href="/">Acceso residencial</a></div></header>
+  <div class="narrow">
+    <h1>Hall del edificio</h1>
+    <p class="muted">Placa QR: busque la unidad y llame. El pase de visita es otro código (fragmento #). Esta demo usa el API de laboratorio si está configurado.</p>
+    <input id="q" placeholder="Buscar unidad…"/>
+    <div id="list"></div>
+    <div id="call"></div>
+  </div>
+  <script>
+    const API = window.PORTERO_API || "";
+    const site = new URLSearchParams(location.search).get("site") || "lab";
+    const hash = location.hash.slice(1);
+    const list = document.getElementById("list");
+    const callEl = document.getElementById("call");
+    if (hash) {
+      document.querySelector("h1").textContent = "Pase de visita";
+      callEl.innerHTML = "<p>Muestre este código en el lector del recinto. No contiene su nombre. En Vercel no hay lector: el pase se valida en el edge del edificio.</p>";
+    } else if (!API) {
+      list.innerHTML = "<p class='muted'>Directorio de demostración (sin API). En el edificio, esta página llama al servidor local.</p>";
+      [["Unidad 12","demo-12"],["Unidad 101","demo-101"]].forEach(([label, tok]) => {
+        const b = document.createElement("button");
+        b.className = "ghost";
+        b.textContent = "Llamar · " + label;
+        b.onclick = () => { callEl.textContent = "En laboratorio con API: se crea la llamada. Aquí es solo demo visual."; };
+        list.appendChild(b);
+      });
+    } else {
+      let units = [];
+      fetch(API + "/v1/public/sites/" + site + "/directory").then(r => r.json()).then(j => {
+        units = j.data || [];
+        render("");
+      }).catch(() => { list.textContent = "No hay API (esperado en Vercel sin backend de puertas)."; });
+      document.getElementById("q").oninput = e => render(e.target.value);
+      function render(q) {
+        const qq = (q||"").toLowerCase();
+        list.innerHTML = "";
+        units.filter(u => (u.label||"").toLowerCase().includes(qq)).forEach(u => {
+          const b = document.createElement("button");
+          b.className = "ghost";
+          b.textContent = "Llamar · " + u.label;
+          b.onclick = () => ring(u);
+          list.appendChild(b);
+        });
+      }
+      async function ring(u) {
+        const res = await fetch(API + "/v1/public/sites/" + site + "/calls", {
+          method: "POST", headers: {"content-type":"application/json"},
+          body: JSON.stringify({unit_token: u.unit_token})
+        });
+        const j = await res.json();
+        callEl.textContent = "Llamando a " + u.label + "…";
+      }
+    }
+  </script>
+</body>
+</html>
