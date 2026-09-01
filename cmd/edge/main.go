@@ -72,7 +72,8 @@ func main() {
 				log.Println("unlock", err)
 				return
 			}
-			log.Println("unlock pulsed", cmd.Door)
+			relay, _ := hardwarehal.RelayFor(cmd.Door)
+			log.Println("unlock pulsed", cmd.Door, "relay", relay)
 		case "qr":
 			handleQR(ctx, cmd.JWS, cmd.Door, pub, skew, led, drv, revoked)
 		}

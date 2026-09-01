@@ -79,7 +79,7 @@ En un condominio típico:
 
 El edge ya manda `cmd=unlock` + `door=…`. El instalador mapea cada `door` a un relé. **Nunca un solo relé para peatón y auto.**
 
-Vehicular en v1.5 del software, pero el **cable** se puede dejar listo el día 1 (segundo relé vacío).
+`door_gate_v` ya existe en seed/policy (relé 2). En lab el mock pulsa; en recinto el electricista cablea BOT/COM al relé 2. **El cable se deja listo el día 1.**
 
 ---
 
@@ -131,7 +131,7 @@ Antes de conectar el relé:
 | `POST /v1/doors/door_lobby_a/unlock` | Relé peatonal 1 s |
 | `POST /v1/calls/{id}/unlock` | Igual, hall |
 | Pase QR `zn: lobby-main` | Relé peatonal al validar JWS |
-| Futuro `door_gate_v` | Relé vehicular BOT |
+| `POST /v1/doors/door_gate_v/unlock` | Relé 2 (BOT/COM del motor) |
 | Internet caído | Control remoto + llave; residentes con tarjeta OEM si hay |
 
 El edge pulsa. Si el relé no está, en lab el mock dice `unlock pulsed`. En Coquimbo el electricista cambia el mock por GPIO/OSDP/HID.

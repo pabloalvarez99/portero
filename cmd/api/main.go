@@ -24,6 +24,7 @@ import (
 	"github.com/portero/portero/internal/directory"
 	"github.com/portero/portero/internal/httpx"
 	"github.com/portero/portero/internal/keys"
+	"github.com/portero/portero/packages/hardwarehal"
 	"github.com/portero/portero/packages/jwscred"
 )
 
@@ -237,6 +238,10 @@ func main() {
 			return
 		}
 		door := r.PathValue("id")
+		if _, err := hardwarehal.RelayFor(door); err != nil {
+			httpx.Err(w, r, 404, "not_found", "unknown door")
+			return
+		}
 		payload, _ := json.Marshal(map[string]any{"cmd": "unlock", "door": door, "ttl_s": 15})
 		if mq == nil || !mq.IsConnected() {
 			httpx.Err(w, r, 503, "mqtt", "command signer down")
@@ -333,6 +338,8 @@ func seed(ctx context.Context, db *pgxpool.Pool) {
 	_, _ = db.Exec(ctx, `INSERT INTO units(org_id,site_id,label) SELECT '00000000-0000-0000-0000-000000000001','site_lab','Unidad 12' WHERE NOT EXISTS (SELECT 1 FROM units WHERE site_id='site_lab')`)
 	_, _ = db.Exec(ctx, `INSERT INTO units(org_id,site_id,label) SELECT '00000000-0000-0000-0000-000000000001','site_coquimbo','Unidad 101' WHERE NOT EXISTS (SELECT 1 FROM units WHERE site_id='site_coquimbo')`)
 	_, _ = db.Exec(ctx, `INSERT INTO doors(id,org_id,site_id,zone_code,class) VALUES('door_lobby_a','00000000-0000-0000-0000-000000000001','site_lab','lobby-main','perimeter') ON CONFLICT DO NOTHING`)
+	_, _ = db.Exec(ctx, `INSERT INTO doors(id,org_id,site_id,zone_code,class) VALUES('door_gate_v','00000000-0000-0000-0000-000000000001','site_lab','gate-vehicle','vehicle') ON CONFLICT DO NOTHING`)
+	_, _ = db.Exec(ctx, `INSERT INTO zones(code,site_id,org_id) VALUES('gate-vehicle','site_lab','00000000-0000-0000-0000-000000000001') ON CONFLICT DO NOTHING`)
 	_, _ = db.Exec(ctx, `INSERT INTO gateways(id,org_id,site_id,role) VALUES('edge-lab-01','00000000-0000-0000-0000-000000000001','site_lab','active') ON CONFLICT DO NOTHING`)
 	_, _ = db.Exec(ctx, `INSERT INTO zones(code,site_id,org_id) VALUES('lobby-main','site_lab','00000000-0000-0000-0000-000000000001') ON CONFLICT DO NOTHING`)
 	pw := env("OPERATOR_PASSWORD", "ChangeMe!23")
@@ -358,7 +365,10 @@ func policyBody(priv *ecdsa.PrivateKey) map[string]any {
 	return map[string]any{
 		"ver": 1, "site": "site_lab", "policy_version": 1,
 		"jwks": map[string]any{"keys": []map[string]any{{"kty": "EC", "kid": "qr-iss-dev", "crv": "P-256"}}},
-		"doors": []map[string]string{{"id": "door_lobby_a", "zone": "lobby-main", "readers": "r1"}},
+		"doors": []map[string]string{
+			{"id": "door_lobby_a", "zone": "lobby-main", "readers": "r1", "relay": "1"},
+			{"id": "door_gate_v", "zone": "gate-vehicle", "readers": "r2", "relay": "2"},
+		},
 		"life_safety_profile_hash": "unsigned-lab",
 	}
 }
