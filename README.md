@@ -32,6 +32,6 @@ Manual largo, en español, para comité / residente / visitante / electricista: 
 | pase | QR de visita que caduca |
 | SaaS | Software de suscripción; **no** incluye el fierro del portón |
 
-Sitio público (Vercel, cara comercial — **no abre portones**): https://acceso-residencial-one.vercel.app
+Sitio público (cara comercial — **no abre portones**): fuera de línea desde noviembre de 2026; estaba en `acceso-residencial-one.vercel.app`.
 
 Código: https://github.com/pabloalvarez99/portero
