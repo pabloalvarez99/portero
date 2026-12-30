@@ -11,6 +11,7 @@ import (
 	mqtt "github.com/eclipse/paho.mqtt.golang"
 	"github.com/golang-jwt/jwt/v5"
 
+	"github.com/portero/portero/internal/gate"
 	"github.com/portero/portero/internal/keys"
 	"github.com/portero/portero/internal/replay"
 	"github.com/portero/portero/packages/hardwarehal"
@@ -45,26 +46,35 @@ func main() {
 		drv.ContactOpen = false
 	}
 
-	opts := mqtt.NewClientOptions().AddBroker(env("MQTT_URL", "tcp://localhost:1883")).SetClientID(env("MQTT_CLIENT_ID", "edge-lab-01"))
-	cli := mqtt.NewClient(opts)
-	for i := 0; i < 30; i++ {
-		if tok := cli.Connect(); tok.Wait() && tok.Error() == nil {
-			break
-		} else {
-			log.Printf("mqtt wait: %v", tok.Error())
-			time.Sleep(time.Second)
+	start(env("MQTT_URL", "tcp://localhost:1883"), env("SITE_ID", "site_lab"), env("MQTT_CLIENT_ID", "edge-lab-01"), pub, skew, led, drv)
+	log.Println("edge authorizer active")
+	select {}
+}
+
+func start(broker, site, id string, pub *ecdsa.PublicKey, skew time.Duration, led *replay.Ledger, drv hardwarehal.AccessHardwareDriver) mqtt.Client {
+	base := gate.Base(site, id)
+	onRevocations := func(_ mqtt.Client, m mqtt.Message) {
+		var list []gate.Revocation
+		if err := json.Unmarshal(m.Payload(), &list); err != nil {
+			log.Println("revocations", err)
+			return
 		}
+		if err := led.Revoke(context.Background(), list); err != nil {
+			log.Println("revocations", err)
+			return
+		}
+		log.Println("revocations saved", len(list))
 	}
-	base := "sites/" + env("SITE_ID", "site_lab") + "/gateways/" + env("MQTT_CLIENT_ID", "edge-lab-01")
-	revoked := map[string]bool{}
-	cli.Subscribe(base+"/revocations", 1, func(_ mqtt.Client, m mqtt.Message) {
-		revoked[string(m.Payload())] = true
-	})
-	cli.Subscribe(base+"/commands", 1, func(_ mqtt.Client, m mqtt.Message) {
-		var cmd struct {
-			Cmd, Door, JWS string
+	onCommand := func(_ mqtt.Client, m mqtt.Message) {
+		var cmd gate.Command
+		if err := json.Unmarshal(m.Payload(), &cmd); err != nil {
+			log.Println("command", err)
+			return
 		}
-		_ = json.Unmarshal(m.Payload(), &cmd)
+		if cmd.Stale(time.Now()) {
+			log.Println("stale command dropped", cmd.Cmd, cmd.Door)
+			return
+		}
 		ctx := context.Background()
 		switch cmd.Cmd {
 		case "unlock":
@@ -75,21 +85,38 @@ func main() {
 			relay, _ := hardwarehal.RelayFor(cmd.Door)
 			log.Println("unlock pulsed", cmd.Door, "relay", relay)
 		case "qr":
-			handleQR(ctx, cmd.JWS, cmd.Door, pub, skew, led, drv, revoked)
+			handleQR(ctx, cmd.JWS, cmd.Door, pub, skew, led, drv)
 		}
-	})
-	log.Println("edge authorizer active")
-	select {}
+	}
+	opts := mqtt.NewClientOptions().AddBroker(broker).SetClientID(id).
+		SetConnectRetry(true).SetConnectRetryInterval(time.Second).SetMaxReconnectInterval(10 * time.Second).
+		// The broker forgets subscriptions when the connection drops, so subscribe on every
+		// connection. Revocations go first: no pass is read before the list arrives.
+		SetOnConnectHandler(func(c mqtt.Client) {
+			for _, s := range []struct {
+				topic string
+				h     mqtt.MessageHandler
+			}{{base + "/revocations", onRevocations}, {base + "/commands", onCommand}} {
+				if tok := c.Subscribe(s.topic, 1, s.h); tok.Wait() && tok.Error() != nil {
+					log.Println("subscribe", s.topic, tok.Error())
+					return
+				}
+			}
+			log.Println("edge listening")
+		})
+	cli := mqtt.NewClient(opts)
+	cli.Connect()
+	return cli
 }
 
-func handleQR(ctx context.Context, tok, door string, pub *ecdsa.PublicKey, skew time.Duration, led *replay.Ledger, drv *hardwarehal.Mock, revoked map[string]bool) {
+func handleQR(ctx context.Context, tok, door string, pub *ecdsa.PublicKey, skew time.Duration, led *replay.Ledger, drv hardwarehal.AccessHardwareDriver) {
 	c, err := jwscred.ParseQR(tok, func(*jwt.Token) (any, error) { return pub, nil }, skew, time.Now())
 	if err != nil {
 		log.Println("qr verify", err)
 		return
 	}
-	if revoked[c.ID] {
-		log.Println("revoked", c.ID)
+	if revoked, err := led.Revoked(ctx, c.ID); err != nil || revoked {
+		log.Println("revoked", c.ID, err)
 		return
 	}
 	okDoor := false
@@ -140,5 +167,3 @@ func env(k, d string) string {
 	}
 	return d
 }
-
-

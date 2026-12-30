@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
 	mqtt "github.com/eclipse/paho.mqtt.golang"
@@ -22,6 +23,7 @@ import (
 	"github.com/portero/portero/internal/auth"
 	"github.com/portero/portero/internal/calls"
 	"github.com/portero/portero/internal/directory"
+	"github.com/portero/portero/internal/gate"
 	"github.com/portero/portero/internal/httpx"
 	"github.com/portero/portero/internal/keys"
 	"github.com/portero/portero/packages/hardwarehal"
@@ -29,6 +31,8 @@ import (
 )
 
 const productVersion = "1.0.0"
+
+var gatewayBase = gate.Base("site_lab", "edge-lab-01")
 
 func main() {
 	ctx := context.Background()
@@ -49,21 +53,24 @@ func main() {
 	}
 	var mq mqtt.Client
 	if u := os.Getenv("MQTT_URL"); u != "" {
-		opts := mqtt.NewClientOptions().AddBroker(u).SetClientID(env("MQTT_CLIENT_ID", "portero-api"))
-		mq = mqtt.NewClient(opts)
-		go func() {
-			for i := 0; i < 40; i++ {
-				if tok := mq.Connect(); tok.Wait() && tok.Error() == nil {
-					log.Println("mqtt connected")
-					return
-				} else {
-					log.Printf("mqtt: %v", tok.Error())
-					time.Sleep(time.Second)
+		opts := mqtt.NewClientOptions().AddBroker(u).SetClientID(env("MQTT_CLIENT_ID", "portero-api")).
+			SetConnectRetry(true).SetConnectRetryInterval(time.Second).SetMaxReconnectInterval(10 * time.Second).
+			SetOnConnectHandler(func(c mqtt.Client) {
+				log.Println("mqtt connected")
+				// The broker may have lost the list, or a revocation may have been saved while it was down.
+				if err := publishRevocations(ctx, db, c); err != nil {
+					log.Printf("revocations: %v", err)
 				}
-			}
-		}()
+			})
+		mq = mqtt.NewClient(opts)
+		mq.Connect()
 	}
 
+	log.Println("api :8080")
+	log.Fatal(http.ListenAndServe(env("LISTEN", ":8080"), withRL(routes(db, sess, rings, priv, mq))))
+}
+
+func routes(db *pgxpool.Pool, sess *auth.Store, rings *calls.Store, priv *ecdsa.PrivateKey, mq mqtt.Client) *http.ServeMux {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) {
 		httpx.JSON(w, r, 200, map[string]any{"ok": true, "biometrics": false, "version": productVersion})
@@ -106,7 +113,9 @@ func main() {
 		httpx.JSON(w, r, 200, out)
 	})
 	mux.HandleFunc("POST /v1/public/sites/{slug}/calls", func(w http.ResponseWriter, r *http.Request) {
-		var in struct{ UnitToken string `json:"unit_token"` }
+		var in struct {
+			UnitToken string `json:"unit_token"`
+		}
 		_ = json.NewDecoder(r.Body).Decode(&in)
 		if in.UnitToken == "" {
 			httpx.Err(w, r, 400, "bad_request", "unit_token")
@@ -140,14 +149,24 @@ func main() {
 		if _, ok := requireSession(w, r, sess); !ok {
 			return
 		}
-		c, err := rings.Set(r.PathValue("id"), "answered")
+		c, err := rings.Get(r.PathValue("id"))
 		if err != nil {
 			httpx.Err(w, r, 404, "not_found", "call")
 			return
 		}
-		if mq != nil && mq.IsConnected() {
-			payload, _ := json.Marshal(map[string]any{"cmd": "unlock", "door": "door_lobby_a", "ttl_s": 15})
-			mq.Publish("sites/site_lab/gateways/edge-lab-01/commands", 1, false, payload).Wait()
+		if c.Status != "ringing" {
+			httpx.Err(w, r, 409, "call_closed", "La llamada ya terminó. La puerta no se abrió.")
+			return
+		}
+		// The visitor page says "Puerta abierta" on "answered", so send the order first.
+		if err := gate.SendCommand(mq, gatewayBase, gate.Command{Cmd: "unlock", Door: "door_lobby_a"}); err != nil {
+			httpx.Err(w, r, 503, "mqtt", "La puerta no recibió la orden: "+err.Error())
+			return
+		}
+		c, err = rings.Set(c.ID, "answered")
+		if err != nil {
+			httpx.Err(w, r, 404, "not_found", "call")
+			return
 		}
 		httpx.JSON(w, r, 202, map[string]any{"call": c, "door": "door_lobby_a"})
 	})
@@ -211,13 +230,18 @@ func main() {
 			return
 		}
 		jti := r.PathValue("jti")
-		_, err := db.Exec(r.Context(), `UPDATE invites SET revoked=true WHERE jti=$1`, jti)
+		res, err := db.Exec(r.Context(), `UPDATE invites SET revoked=true WHERE jti=$1`, jti)
 		if err != nil {
 			httpx.Err(w, r, 500, "db", err.Error())
 			return
 		}
-		if mq != nil && mq.IsConnected() {
-			mq.Publish("sites/site_lab/gateways/edge-lab-01/revocations", 1, false, []byte(jti))
+		if res.RowsAffected() == 0 {
+			httpx.Err(w, r, 404, "not_found", "invite")
+			return
+		}
+		if err := publishRevocations(r.Context(), db, mq); err != nil {
+			httpx.Err(w, r, 503, "mqtt", "La revocación quedó guardada, pero la puerta todavía no la recibe: el pase aún puede abrir. "+err.Error())
+			return
 		}
 		httpx.JSON(w, r, 200, map[string]any{"revoked": jti})
 	})
@@ -242,13 +266,10 @@ func main() {
 			httpx.Err(w, r, 404, "not_found", "unknown door")
 			return
 		}
-		payload, _ := json.Marshal(map[string]any{"cmd": "unlock", "door": door, "ttl_s": 15})
-		if mq == nil || !mq.IsConnected() {
-			httpx.Err(w, r, 503, "mqtt", "command signer down")
+		if err := gate.SendCommand(mq, gatewayBase, gate.Command{Cmd: "unlock", Door: door}); err != nil {
+			httpx.Err(w, r, 503, "mqtt", "La puerta no recibió la orden: "+err.Error())
 			return
 		}
-		tok := mq.Publish("sites/site_lab/gateways/edge-lab-01/commands", 1, false, payload)
-		tok.Wait()
 		httpx.JSON(w, r, 202, map[string]any{"accepted": true, "door": door})
 	})
 	mux.HandleFunc("POST /v1/occupancy/import", func(w http.ResponseWriter, r *http.Request) {
@@ -272,12 +293,10 @@ func main() {
 		if in.Door == "" {
 			in.Door = "door_lobby_a"
 		}
-		payload, _ := json.Marshal(map[string]string{"cmd": "qr", "door": in.Door, "jws": in.JWS})
-		if mq == nil || !mq.IsConnected() {
-			httpx.Err(w, r, 503, "mqtt", "down")
+		if err := gate.SendCommand(mq, gatewayBase, gate.Command{Cmd: "qr", Door: in.Door, JWS: in.JWS}); err != nil {
+			httpx.Err(w, r, 503, "mqtt", err.Error())
 			return
 		}
-		mq.Publish("sites/site_lab/gateways/edge-lab-01/commands", 1, false, payload).Wait()
 		httpx.JSON(w, r, 202, map[string]any{"presented": true})
 	})
 	mux.HandleFunc("GET /v1/policy/{site}", func(w http.ResponseWriter, r *http.Request) {
@@ -286,9 +305,35 @@ func main() {
 	web := env("WEB_DIR", "web")
 	mux.Handle("GET /admin/", http.StripPrefix("/admin/", http.FileServer(http.Dir(filepath.Join(web, "admin")))))
 	mux.Handle("/", http.FileServer(http.Dir(filepath.Join(web, "visitor"))))
+	return mux
+}
 
-	log.Println("api :8080")
-	log.Fatal(http.ListenAndServe(env("LISTEN", ":8080"), withRL(mux)))
+var revocationsMu sync.Mutex
+
+// publishRevocations sends every revoked pass that could still open a door. The
+// lock keeps an older list from replacing a newer one.
+func publishRevocations(ctx context.Context, db *pgxpool.Pool, mq mqtt.Client) error {
+	revocationsMu.Lock()
+	defer revocationsMu.Unlock()
+	// The extra hour covers the clock difference that the gateway tolerates.
+	rows, err := db.Query(ctx, `SELECT jti, exp FROM invites WHERE revoked AND exp > now() - interval '1 hour'`)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	list := []gate.Revocation{}
+	for rows.Next() {
+		var jti string
+		var exp time.Time
+		if err := rows.Scan(&jti, &exp); err != nil {
+			return err
+		}
+		list = append(list, gate.Revocation{JTI: jti, Exp: exp.Unix()})
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	return gate.SendRevocations(mq, gatewayBase, list)
 }
 
 func requireSession(w http.ResponseWriter, r *http.Request, sess *auth.Store) (auth.Principal, bool) {

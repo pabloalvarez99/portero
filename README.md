@@ -19,6 +19,8 @@ Manual largo, en español, para comité / residente / visitante / electricista: 
 9. **Precio de lista:** **CLP 2.900** / departamento / mes (mín. 20) + CLP 250.000 puesta en marcha. Hardware aparte. `docs/pricing.md`.
 10. **Siguiente:** permiso del comité por escrito. No más pantallas en el emulador hasta que un portón real tenga placa.
 
+**Comprobar que funciona:** `test/laboratorio.sh` prende todo, crea pases, los revoca y verifica qué abre la puerta. Si la app responde que la puerta no recibió la orden o la revocación, créele: vuelve a intentarlo o avisa al conserje.
+
 ---
 
 ## Glosario de una línea
