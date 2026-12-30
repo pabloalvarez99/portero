@@ -21,11 +21,12 @@ Manual largo, en español, para comité / residente / visitante / electricista: 
 
 **Comprobar que funciona:** `test/laboratorio.sh` prende todo, crea pases, los revoca y verifica qué abre la puerta. Lo que dice la app y lo que falta saber:
 
-- «No recibió la orden»: no salió nada; vuelve a intentarlo o avisa al conserje.
-- «No sabemos si la puerta se abrió»: la orden salió y nadie la confirmó. Mira la puerta y espera 15 segundos antes de repetir.
-- «Pase revocado»: el servidor lo avisó. Si el equipo de la puerta está sin conexión, el pase puede abrir hasta que vuelva a conectarse.
-- El equipo de la puerta no acepta pases hasta recibir la lista de revocados; abrir desde la app sí funciona.
-- Una orden dura 15 segundos. Si la hora del servidor y la del equipo de la puerta difieren en más de eso, la puerta no abre y la app no se entera: deja los dos con hora automática (NTP) y busca «stale command dropped» en `docker compose logs edge`.
+- «El equipo de la puerta confirmó la apertura»: el equipo recibió la orden y activó la cerradura. No mide si alguien pasó.
+- «La puerta no se abrió»: el equipo no respondió. Esa orden ya no abrirá más tarde; se puede repetir.
+- «No sabemos si la puerta se abrió»: el equipo recibió la orden y no dijo cómo terminó, o se cortó la conexión. Mira la puerta antes de repetir.
+- «Pase revocado»: el equipo de la puerta lo guardó en su disco. Si no lo confirma, la app avisa que el pase aún puede abrir y el servidor lo sigue enviando.
+- Al conectarse, el equipo pide la lista de revocados y no acepta pases hasta recibirla; abrir desde la app sí funciona.
+- Las órdenes no dependen de la hora de los equipos. El vencimiento de los pases sí: deja el servidor y el equipo de la puerta con hora automática (NTP).
 
 ---
 

@@ -28,6 +28,9 @@ func Open(path string, ttl time.Duration) (*Ledger, error) {
 	if err != nil {
 		return nil, err
 	}
+	// One connection: with two, a write that finds the file busy fails, and a pass already
+	// used could stay unmarked.
+	db.SetMaxOpenConns(1)
 	_, err = db.Exec(`CREATE TABLE IF NOT EXISTS jti (
 		jti TEXT PRIMARY KEY,
 		uses INT NOT NULL DEFAULT 0,

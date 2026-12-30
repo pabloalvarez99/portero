@@ -33,7 +33,12 @@ revocado_no_abre() {
   elif rechazado; then bien "revocado no abre: $1"
   else mal "el equipo de la puerta no evaluó el pase: $1"; fi
 }
-presentar() { post /v1/lab/present-qr "{\"jws\":\"$jws\"}" >/dev/null; sleep 2; }
+# El servidor no puede decir «revocado» si el equipo de la puerta no lo guardó.
+sin_confirmar() {
+  if post "/v1/invites/$jti/revoke" '{}' >/dev/null 2>&1; then mal "dijo revocado sin confirmación: $1"
+  else bien "avisa que la puerta no confirmó la revocación: $1"; fi
+}
+presentar() { post /v1/lab/present-qr "{\"jws\":\"$jws\"}" >/dev/null || true; sleep 2; }
 
 docker compose up --build -d
 esperar 90 curl -fsS "$api/healthz" || { docker compose logs api; echo "MAL: la API no responde"; exit 1; }
@@ -48,14 +53,16 @@ docker compose restart edge; esperar 30 abrir || mal "la puerta no volvió tras 
 revocado_no_abre "tras reiniciar el equipo de la puerta"
 
 pase; docker compose stop edge
-post "/v1/invites/$jti/revoke" '{}' >/dev/null
+sin_confirmar "con el equipo de la puerta apagado"
 docker compose start edge; esperar 30 abrir || mal "la puerta no volvió tras encender su equipo"
 revocado_no_abre "revocado con el equipo de la puerta apagado"
 
-docker compose restart emqx
+# Se revoca con el broker apagado y no se vuelve a revocar: la lista tiene que llegar sola.
+pase; docker compose stop emqx
+sin_confirmar "con el broker apagado"
+docker compose start emqx
 esperar 60 abrir && bien "la puerta responde tras reiniciar el broker" || mal "la puerta quedó sorda tras reiniciar el broker"
-pase; post "/v1/invites/$jti/revoke" '{}' >/dev/null
-revocado_no_abre "tras reiniciar el broker"
+revocado_no_abre "revocado con el broker apagado"
 pase; for _ in $(seq 10); do presentar; abrio_con "$jti" && break; done
 abrio_con "$jti" && bien "un pase vigente abre tras reiniciar el broker" || mal "un pase vigente no abrió tras reiniciar el broker"
 

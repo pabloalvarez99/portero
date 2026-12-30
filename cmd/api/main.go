@@ -52,24 +52,25 @@ func main() {
 	if err != nil {
 		log.Fatal(err)
 	}
-	var mq mqtt.Client
+	var link *gate.Link
 	if u := os.Getenv("MQTT_URL"); u != "" {
+		link = gate.NewLink(gatewayBase, func() ([]gate.Revocation, error) { return revoked(ctx, db) })
 		opts := mqtt.NewClientOptions().AddBroker(u).SetClientID(env("MQTT_CLIENT_ID", "portero-api")).
 			SetConnectRetry(true).SetConnectRetryInterval(time.Second).SetMaxReconnectInterval(10 * time.Second).
 			SetOnConnectHandler(func(c mqtt.Client) {
+				link.Listen(c)
 				log.Println("mqtt connected")
-				// The broker may have lost the list, or a revocation may have been saved while it was down.
-				go untilSent(c.IsConnectionOpen, 2*time.Second, func() error { return publishRevocations(ctx, db, c) })
+				// A revocation may have been saved while the connection was down.
+				resend(link)
 			})
-		mq = mqtt.NewClient(opts)
-		mq.Connect()
+		mqtt.NewClient(opts).Connect()
 	}
 
 	log.Println("api :8080")
-	log.Fatal(http.ListenAndServe(env("LISTEN", ":8080"), withRL(routes(db, sess, rings, priv, mq))))
+	log.Fatal(http.ListenAndServe(env("LISTEN", ":8080"), withRL(routes(db, sess, rings, priv, link))))
 }
 
-func routes(db *pgxpool.Pool, sess *auth.Store, rings *calls.Store, priv *ecdsa.PrivateKey, mq mqtt.Client) *http.ServeMux {
+func routes(db *pgxpool.Pool, sess *auth.Store, rings *calls.Store, priv *ecdsa.PrivateKey, link *gate.Link) *http.ServeMux {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) {
 		httpx.JSON(w, r, 200, map[string]any{"ok": true, "biometrics": false, "version": productVersion})
@@ -158,8 +159,13 @@ func routes(db *pgxpool.Pool, sess *auth.Store, rings *calls.Store, priv *ecdsa.
 			return
 		}
 		// The visitor page says to try the door on "answered", so send the order first.
-		if err := gate.SendCommand(mq, gatewayBase, gate.Command{Cmd: "unlock", Door: "door_lobby_a"}); err != nil {
-			_, _ = rings.Set(c.ID, "ringing")
+		if err := link.Do(gate.Command{Cmd: "unlock", Door: "door_lobby_a"}); err != nil {
+			// Only an order that never ran can be taken again; else one visit could open twice.
+			next := "unknown"
+			if errors.Is(err, gate.ErrNotDone) {
+				next = "ringing"
+			}
+			_, _ = rings.Set(c.ID, next)
 			httpx.Err(w, r, 503, "mqtt", notOpened(err))
 			return
 		}
@@ -168,7 +174,7 @@ func routes(db *pgxpool.Pool, sess *auth.Store, rings *calls.Store, priv *ecdsa.
 			httpx.Err(w, r, 404, "not_found", "call")
 			return
 		}
-		httpx.JSON(w, r, 202, map[string]any{"call": c, "door": "door_lobby_a"})
+		httpx.JSON(w, r, 200, map[string]any{"call": c, "door": "door_lobby_a"})
 	})
 	mux.HandleFunc("POST /v1/invites", func(w http.ResponseWriter, r *http.Request) {
 		if _, ok := requireSession(w, r, sess); !ok {
@@ -239,11 +245,9 @@ func routes(db *pgxpool.Pool, sess *auth.Store, rings *calls.Store, priv *ecdsa.
 			httpx.Err(w, r, 404, "not_found", "invite")
 			return
 		}
-		if err := publishRevocations(r.Context(), db, mq); err != nil {
-			if mq != nil {
-				go untilSent(mq.IsConnectionOpen, 2*time.Second, func() error { return publishRevocations(context.Background(), db, mq) })
-			}
-			httpx.Err(w, r, 503, "mqtt", "La revocación quedó guardada, pero no sabemos si llegó a la puerta: el pase aún puede abrir. "+err.Error())
+		if err := link.SendRevoked(); err != nil {
+			resend(link)
+			httpx.Err(w, r, 503, "mqtt", "El servidor guardó la revocación y la seguirá enviando, pero la puerta no la confirmó: el pase aún puede abrir. "+err.Error())
 			return
 		}
 		httpx.JSON(w, r, 200, map[string]any{"revoked": jti})
@@ -269,11 +273,11 @@ func routes(db *pgxpool.Pool, sess *auth.Store, rings *calls.Store, priv *ecdsa.
 			httpx.Err(w, r, 404, "not_found", "unknown door")
 			return
 		}
-		if err := gate.SendCommand(mq, gatewayBase, gate.Command{Cmd: "unlock", Door: door}); err != nil {
+		if err := link.Do(gate.Command{Cmd: "unlock", Door: door}); err != nil {
 			httpx.Err(w, r, 503, "mqtt", notOpened(err))
 			return
 		}
-		httpx.JSON(w, r, 202, map[string]any{"accepted": true, "door": door})
+		httpx.JSON(w, r, 200, map[string]any{"opened": true, "door": door})
 	})
 	mux.HandleFunc("POST /v1/occupancy/import", func(w http.ResponseWriter, r *http.Request) {
 		if p, ok := requireSession(w, r, sess); !ok {
@@ -296,7 +300,7 @@ func routes(db *pgxpool.Pool, sess *auth.Store, rings *calls.Store, priv *ecdsa.
 		if in.Door == "" {
 			in.Door = "door_lobby_a"
 		}
-		if err := gate.SendCommand(mq, gatewayBase, gate.Command{Cmd: "qr", Door: in.Door, JWS: in.JWS}); err != nil {
+		if err := link.Do(gate.Command{Cmd: "qr", Door: in.Door, JWS: in.JWS}); err != nil {
 			httpx.Err(w, r, 503, "mqtt", err.Error())
 			return
 		}
@@ -311,17 +315,29 @@ func routes(db *pgxpool.Pool, sess *auth.Store, rings *calls.Store, priv *ecdsa.
 	return mux
 }
 
-// notOpened tells an order that never left from one that may still open the door.
+// notOpened tells an order that never ran from one that may have opened the door.
 func notOpened(err error) string {
-	if errors.Is(err, gate.ErrDown) {
-		return "La puerta no recibió la orden: " + err.Error()
+	if errors.Is(err, gate.ErrNotDone) {
+		return "La puerta no se abrió: " + err.Error() + ". Puede intentarlo de nuevo."
 	}
-	return "No sabemos si la puerta se abrió: " + err.Error() + ". Mire la puerta y espere 15 segundos antes de volver a intentarlo."
+	return "No sabemos si la puerta se abrió: " + err.Error() + ". Mire la puerta antes de volver a intentarlo."
 }
 
-// untilSent tries again while the connection lasts; the next connection starts its own.
-func untilSent(open func() bool, wait time.Duration, send func() error) {
-	for open() {
+var resending sync.Mutex
+
+// resend sends the revoked passes until the gateway says that it saved them. One at a time.
+func resend(link *gate.Link) {
+	if link == nil || !resending.TryLock() {
+		return
+	}
+	go func() {
+		defer resending.Unlock()
+		untilSaved(2*time.Second, link.SendRevoked)
+	}()
+}
+
+func untilSaved(wait time.Duration, send func() error) {
+	for {
 		err := send()
 		if err == nil {
 			return
@@ -331,17 +347,12 @@ func untilSent(open func() bool, wait time.Duration, send func() error) {
 	}
 }
 
-var revocationsMu sync.Mutex
-
-// publishRevocations sends every revoked pass that could still open a door. The
-// lock keeps an older list from replacing a newer one.
-func publishRevocations(ctx context.Context, db *pgxpool.Pool, mq mqtt.Client) error {
-	revocationsMu.Lock()
-	defer revocationsMu.Unlock()
-	// The extra hour covers the clock difference that the gateway tolerates.
+// revoked lists every revoked pass that could still open a door. The extra hour covers
+// the clock difference that the gateway tolerates.
+func revoked(ctx context.Context, db *pgxpool.Pool) ([]gate.Revocation, error) {
 	rows, err := db.Query(ctx, `SELECT jti, exp FROM invites WHERE revoked AND exp > now() - interval '1 hour'`)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	defer rows.Close()
 	list := []gate.Revocation{}
@@ -349,14 +360,11 @@ func publishRevocations(ctx context.Context, db *pgxpool.Pool, mq mqtt.Client) e
 		var jti string
 		var exp time.Time
 		if err := rows.Scan(&jti, &exp); err != nil {
-			return err
+			return nil, err
 		}
 		list = append(list, gate.Revocation{JTI: jti, Exp: exp.Unix()})
 	}
-	if err := rows.Err(); err != nil {
-		return err
-	}
-	return gate.SendRevocations(mq, gatewayBase, list)
+	return list, rows.Err()
 }
 
 func requireSession(w http.ResponseWriter, r *http.Request, sess *auth.Store) (auth.Principal, bool) {

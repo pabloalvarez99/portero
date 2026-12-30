@@ -33,6 +33,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.io.IOException
 
 class MainActivity : ComponentActivity() {
     private val vm: ResidentViewModel by viewModels()
@@ -70,8 +71,8 @@ class ResidentViewModel : ViewModel() {
     }
 
     fun unlock() = run("Abriendo puerta…") {
-        api.unlock()
-        _ui.value = _ui.value.copy(status = "Orden enviada: mire si la puerta se abrió. Si no abre en 15 s, intente de nuevo; si nunca abre, avise para que revisen la hora de los equipos")
+        door { api.unlock() }
+        _ui.value = _ui.value.copy(status = "El equipo de la puerta confirmó la apertura: pruebe la puerta")
     }
 
     fun invite() = run("Emitiendo pase…") {
@@ -82,7 +83,7 @@ class ResidentViewModel : ViewModel() {
     fun revoke() = run("Revocando…") {
         val jti = _ui.value.invite?.jti ?: return@run
         api.revoke(jti)
-        _ui.value = _ui.value.copy(invite = null, status = "Pase revocado. Si el equipo de la puerta está sin conexión, el pase puede abrir hasta que vuelva a conectarse")
+        _ui.value = _ui.value.copy(invite = null, status = "Pase revocado: el equipo de la puerta lo confirmó")
     }
 
     fun loadDirectory() = run("Directorio…") {
@@ -91,10 +92,21 @@ class ResidentViewModel : ViewModel() {
     }
 
     fun ringing() = run("Llamadas…") {
-        val n = api.ringing().size
-        _ui.value = _ui.value.copy(status = if (n == 0) "Sin llamadas" else "$n visita(s) en el hall — use Abrir puerta o Atender")
-        api.ringing().firstOrNull()?.let { api.answerCall(it.getString("id")) }
-        if (n > 0) _ui.value = _ui.value.copy(status = "Visita atendida · orden enviada: mire si la puerta se abrió")
+        val calls = api.ringing()
+        val call = calls.firstOrNull { it.optString("status") == "ringing" }
+        if (call != null) {
+            door { api.answerCall(call.getString("id")) }
+            _ui.value = _ui.value.copy(status = "Visita atendida: el equipo de la puerta confirmó la apertura")
+        } else {
+            _ui.value = _ui.value.copy(status = if (calls.isEmpty()) "Sin llamadas" else "Otra persona está abriendo a la visita. Usted no envió ninguna orden")
+        }
+    }
+
+    /** A cut connection does not say whether the order reached the server. */
+    private fun door(order: () -> Unit) = try {
+        order()
+    } catch (e: IOException) {
+        error("No sabemos si la puerta se abrió: se cortó la conexión. Mire la puerta antes de volver a intentarlo")
     }
 
     private fun run(msg: String, block: () -> Unit) {

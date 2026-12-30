@@ -6,7 +6,9 @@ import (
 	"crypto/elliptic"
 	"crypto/rand"
 	"encoding/json"
+	"errors"
 	"path/filepath"
+	"sync"
 	"testing"
 	"time"
 
@@ -54,7 +56,7 @@ func newDoor() *door {
 	return &door{Mock: hardwarehal.Mock{PulseOK: true, ContactOpen: true}, opened: make(chan string, 8)}
 }
 
-func edge(t *testing.T, addr, db string, key *ecdsa.PrivateKey, d *door) (stop func()) {
+func edge1(t *testing.T, addr, db string, key *ecdsa.PrivateKey, d *door) (stop func()) {
 	t.Helper()
 	led, err := replay.Open(db, time.Second)
 	if err != nil {
@@ -66,15 +68,45 @@ func edge(t *testing.T, addr, db string, key *ecdsa.PrivateKey, d *door) (stop f
 	return stop
 }
 
-func api(t *testing.T, addr string) mqtt.Client {
+// server is the API's side: its link and the passes it has revoked.
+type server struct {
+	*gate.Link
+	c    mqtt.Client
+	mu   sync.Mutex
+	list []gate.Revocation
+	down bool // its database does not answer
+}
+
+func (s *server) revoke(jti string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.list = append(s.list, gate.Revocation{JTI: jti, Exp: time.Now().Add(time.Hour).Unix()})
+}
+
+func (s *server) setDown(v bool) { s.mu.Lock(); s.down = v; s.mu.Unlock() }
+
+func api(t *testing.T, addr string, revoked ...string) *server {
 	t.Helper()
-	c := mqtt.NewClient(mqtt.NewClientOptions().AddBroker("tcp://" + addr).SetClientID("api").
-		SetMaxReconnectInterval(200 * time.Millisecond))
-	if tok := c.Connect(); tok.Wait() && tok.Error() != nil {
+	s := &server{}
+	s.Link = gate.NewLink(base, func() ([]gate.Revocation, error) {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		if s.down {
+			return nil, errors.New("down")
+		}
+		return append([]gate.Revocation{}, s.list...), nil
+	})
+	for _, j := range revoked {
+		s.revoke(j)
+	}
+	s.c = mqtt.NewClient(mqtt.NewClientOptions().AddBroker("tcp://" + addr).SetClientID("api").
+		SetMaxReconnectInterval(200 * time.Millisecond).SetOnConnectHandler(s.Listen))
+	if tok := s.c.Connect(); tok.Wait() && tok.Error() != nil {
 		t.Fatal(tok.Error())
 	}
-	t.Cleanup(func() { c.Disconnect(0) })
-	return c
+	t.Cleanup(func() { s.c.Disconnect(0) })
+	waitListening()
+	return s
 }
 
 func pass(t *testing.T, key *ecdsa.PrivateKey, jti string) string {
@@ -87,23 +119,10 @@ func pass(t *testing.T, key *ecdsa.PrivateKey, jti string) string {
 	return tok
 }
 
-// order sends a command the way the API does.
-func order(t *testing.T, c mqtt.Client, cmd gate.Command) {
+func order(t *testing.T, s *server, cmd gate.Command) {
 	t.Helper()
 	cmd.Door = "door_lobby_a"
-	if err := gate.SendCommand(c, base, cmd); err != nil {
-		t.Fatal(err)
-	}
-}
-
-// list sends the revoked passes, none by default, as the API does on connecting.
-func list(t *testing.T, c mqtt.Client, jtis ...string) {
-	t.Helper()
-	l := []gate.Revocation{}
-	for _, j := range jtis {
-		l = append(l, gate.Revocation{JTI: j, Exp: time.Now().Add(time.Hour).Unix()})
-	}
-	if err := gate.SendRevocations(c, base, l); err != nil {
+	if err := s.Do(cmd); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -118,55 +137,57 @@ func setup(t *testing.T) (addr, db string, key *ecdsa.PrivateKey, stopBroker fun
 	return addr, filepath.Join(t.TempDir(), "jti.db"), key, mqtttest.Broker(t, addr)
 }
 
+// waitListening leaves time to subscribe and for its hello to be answered.
 func waitListening() { time.Sleep(400 * time.Millisecond) }
 
 func TestRevokedPassStaysRevokedAfterRestart(t *testing.T) {
 	addr, db, key, stopBroker := setup(t)
 	d := newDoor()
-	stop := edge(t, addr, db, key, d)
+	s := api(t, addr)
+	stop := edge1(t, addr, db, key, d)
 	waitListening()
-	c := api(t, addr)
-	list(t, c)
-	order(t, c, gate.Command{Cmd: "qr", JWS: pass(t, key, "good")})
+	order(t, s, gate.Command{Cmd: "qr", JWS: pass(t, key, "good")})
 	d.wantOpen(t, "a valid pass must work")
-	if err := gate.SendRevocations(c, base, []gate.Revocation{{JTI: "bad", Exp: time.Now().Add(time.Hour).Unix()}}); err != nil {
+	s.revoke("bad")
+	if err := s.SendRevoked(); err != nil {
 		t.Fatal(err)
 	}
-	order(t, c, gate.Command{Cmd: "qr", JWS: pass(t, key, "bad")})
+	order(t, s, gate.Command{Cmd: "qr", JWS: pass(t, key, "bad")})
 	d.wantClosed(t, "revoked")
 
-	// Broker and gateway both restart, so only the gateway's own disk remembers.
+	// Broker and gateway both restart, and this server names no pass: only the gateway's disk remembers.
 	stop()
 	stopBroker()
 	addr2 := mqtttest.FreeAddr(t)
 	mqtttest.Broker(t, addr2)
-	edge(t, addr2, db, key, d)
+	s2 := api(t, addr2)
+	edge1(t, addr2, db, key, d)
 	waitListening()
-	c2 := api(t, addr2)
-	list(t, c2)
-	order(t, c2, gate.Command{Cmd: "qr", JWS: pass(t, key, "bad")})
+	order(t, s2, gate.Command{Cmd: "qr", JWS: pass(t, key, "bad")})
 	d.wantClosed(t, "revoked before the restart")
-	order(t, c2, gate.Command{Cmd: "qr", JWS: pass(t, key, "good-2")})
+	order(t, s2, gate.Command{Cmd: "qr", JWS: pass(t, key, "good-2")})
 	d.wantOpen(t, "other passes still work")
 }
 
 func TestPassRevokedWhileTheGatewayWasOff(t *testing.T) {
 	addr, db, key, _ := setup(t)
-	c := api(t, addr)
-	if err := gate.SendRevocations(c, base, []gate.Revocation{{JTI: "bad", Exp: time.Now().Add(time.Hour).Unix()}}); err != nil {
-		t.Fatal(err)
+	s := api(t, addr, "bad")
+	if err := s.SendRevoked(); err == nil {
+		t.Fatal("the broker took the list, but no gateway saved it")
 	}
 	d := newDoor()
-	edge(t, addr, db, key, d)
+	edge1(t, addr, db, key, d)
 	waitListening()
-	order(t, c, gate.Command{Cmd: "qr", JWS: pass(t, key, "bad")})
+	order(t, s, gate.Command{Cmd: "qr", JWS: pass(t, key, "bad")})
 	d.wantClosed(t, "revoked while the gateway was off")
+	order(t, s, gate.Command{Cmd: "qr", JWS: pass(t, key, "good")})
+	d.wantOpen(t, "the list arrived and does not name it")
 }
 
 func TestDoorStillAnswersAfterTheBrokerRestarts(t *testing.T) {
 	addr, db, key, stopBroker := setup(t)
 	d := newDoor()
-	edge(t, addr, db, key, d)
+	edge1(t, addr, db, key, d)
 	waitListening()
 	stopBroker()
 	time.Sleep(100 * time.Millisecond)
@@ -176,37 +197,83 @@ func TestDoorStillAnswersAfterTheBrokerRestarts(t *testing.T) {
 	d.wantOpen(t, "after a broker restart")
 }
 
+// An order that waited in a network cut finds nobody asking for it any more.
 func TestLateOrderDoesNotOpenTheDoor(t *testing.T) {
 	addr, db, key, _ := setup(t)
 	d := newDoor()
-	edge(t, addr, db, key, d)
+	s := api(t, addr)
+	edge1(t, addr, db, key, d)
 	waitListening()
-	c := api(t, addr)
-	b, _ := json.Marshal(gate.Command{Cmd: "unlock", Door: "door_lobby_a", TTL: 15, SentAt: time.Now().Add(-16 * time.Second).UnixMilli()})
-	c.Publish(base+"/commands", 1, false, b).Wait()
-	d.wantClosed(t, "the order was 16 s old")
-	order(t, c, gate.Command{Cmd: "unlock"})
+	b, _ := json.Marshal(gate.Command{ID: "old", Cmd: "unlock", Door: "door_lobby_a"})
+	s.c.Publish(base+gate.Commands, 1, false, b).Wait()
+	d.wantClosed(t, "nobody is waiting for this order")
+	order(t, s, gate.Command{Cmd: "unlock"})
 	d.wantOpen(t, "a fresh order")
 }
 
-// A broker that lost its list cannot say which passes were revoked while the gateway was off.
+func TestLateOrRepeatedGoDoesNotOpenTheDoor(t *testing.T) {
+	addr, db, key, _ := setup(t)
+	d := newDoor()
+	edge1(t, addr, db, key, d)
+	c := api(t, addr).c
+	nonces := make(chan string, 4)
+	c.Subscribe(base+gate.Replies, 1, func(_ mqtt.Client, m mqtt.Message) {
+		var r gate.Reply
+		if _ = json.Unmarshal(m.Payload(), &r); r.Kind == "ask" {
+			nonces <- r.Nonce
+		}
+	}).Wait()
+	waitListening()
+	b, _ := json.Marshal(gate.Command{ID: "x", Cmd: "unlock", Door: "door_lobby_a"})
+	c.Publish(base+gate.Commands, 1, false, b).Wait()
+	first := <-nonces
+	time.Sleep(gate.GoTTL + 100*time.Millisecond)
+	_ = gate.Publish(c, base+gate.Go, first)
+	d.wantClosed(t, "the go came too late")
+	c.Publish(base+gate.Commands, 1, false, b).Wait()
+	second := <-nonces
+	_ = gate.Publish(c, base+gate.Go, second)
+	_ = gate.Publish(c, base+gate.Go, second)
+	d.wantOpen(t, "a go in time")
+	d.wantClosed(t, "the same go delivered twice")
+}
+
 func TestNoPassIsReadBeforeTheRevokedList(t *testing.T) {
 	addr, db, key, _ := setup(t)
 	d := newDoor()
-	edge(t, addr, db, key, d)
+	s := api(t, addr)
+	s.setDown(true)
+	edge1(t, addr, db, key, d)
 	waitListening()
-	c := api(t, addr)
-	order(t, c, gate.Command{Cmd: "qr", JWS: pass(t, key, "maybe-revoked")})
+	// A list that is not the answer to this connection's hello, as one kept in the broker.
+	b, _ := json.Marshal(gate.RevokedList{ID: "old", Hello: "another", List: []gate.Revocation{}})
+	s.c.Publish(base+gate.Revoked, 1, false, b).Wait()
+	order(t, s, gate.Command{Cmd: "qr", JWS: pass(t, key, "maybe-revoked")})
 	d.wantClosed(t, "the list has not arrived")
-	order(t, c, gate.Command{Cmd: "unlock"})
+	order(t, s, gate.Command{Cmd: "unlock"})
 	d.wantOpen(t, "a resident can still open")
-	list(t, c, "other")
-	order(t, c, gate.Command{Cmd: "qr", JWS: pass(t, key, "maybe-revoked")})
+	s.setDown(false)
+	time.Sleep(helloWait + 300*time.Millisecond) // it keeps asking
+	order(t, s, gate.Command{Cmd: "qr", JWS: pass(t, key, "maybe-revoked")})
 	d.wantOpen(t, "the list arrived and does not name it")
 }
 
-func TestOrderFromAClockFarAheadIsDropped(t *testing.T) {
-	if !(gate.Command{TTL: 15, SentAt: time.Now().Add(time.Hour).UnixMilli()}).Stale(time.Now()) {
-		t.Fatal("an order dated an hour ahead cannot be told from a late one")
+func TestRevocationThatIsNotSavedIsNotConfirmed(t *testing.T) {
+	addr, db, key, _ := setup(t)
+	d := newDoor()
+	s := api(t, addr)
+	led, err := replay.Open(db, time.Second)
+	if err != nil {
+		t.Fatal(err)
 	}
+	c := start("tcp://"+addr, "site_lab", "edge-lab-01", &key.PublicKey, 0, led, d)
+	t.Cleanup(func() { c.Disconnect(50) })
+	waitListening()
+	_ = led.Close() // the disk stops answering
+	s.revoke("bad")
+	if err := s.SendRevoked(); !errors.Is(err, gate.ErrFailed) {
+		t.Fatalf("want ErrFailed, got %v", err)
+	}
+	order(t, s, gate.Command{Cmd: "qr", JWS: pass(t, key, "bad")})
+	d.wantClosed(t, "the gateway could not save that it was revoked")
 }

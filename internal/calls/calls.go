@@ -18,7 +18,7 @@ type Call struct {
 	SiteSlug  string    `json:"site_slug"`
 	UnitToken string    `json:"unit_token"`
 	Label     string    `json:"label"`
-	Status    string    `json:"status"` // ringing, opening, answered, declined, expired
+	Status    string    `json:"status"` // ringing, opening, answered, unknown, declined, expired
 	CreatedAt time.Time `json:"created_at"`
 }
 
@@ -83,6 +83,8 @@ func (s *Store) Set(id, status string) (Call, error) {
 	return c, nil
 }
 
+// Ringing also lists the calls that somebody is opening, so that another resident does
+// not read "no calls" or "answered" in between.
 func (s *Store) Ringing() []Call {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -94,7 +96,7 @@ func (s *Store) Ringing() []Call {
 			s.m[id] = c
 			continue
 		}
-		if c.Status == "ringing" {
+		if c.Status == "ringing" || c.Status == "opening" {
 			out = append(out, c)
 		}
 	}
