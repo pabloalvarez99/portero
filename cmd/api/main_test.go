@@ -8,6 +8,8 @@ import (
 	"net/http/httptest"
 	"os"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -16,6 +18,7 @@ import (
 
 	"github.com/portero/portero/internal/auth"
 	"github.com/portero/portero/internal/calls"
+	"github.com/portero/portero/internal/gate"
 	"github.com/portero/portero/internal/keys"
 	"github.com/portero/portero/internal/mqtttest"
 )
@@ -154,5 +157,60 @@ func TestFinishedCallDoesNotOpenTheDoor(t *testing.T) {
 		if code, body := l.post(t, "/v1/calls/"+c.ID+"/unlock", "{}"); code != 409 {
 			t.Fatalf("%s call: want 409, got %d %s", st, code, body)
 		}
+	}
+}
+
+// silent accepts a message and never confirms it, as a network cut halfway does.
+type silent struct {
+	mqtt.Client
+	sent atomic.Int32
+}
+
+func (s *silent) IsConnectionOpen() bool { return true }
+func (s *silent) Publish(string, byte, bool, any) mqtt.Token {
+	s.sent.Add(1)
+	return unconfirmed{}
+}
+
+type unconfirmed struct{ mqtt.Token }
+
+func (unconfirmed) WaitTimeout(d time.Duration) bool { time.Sleep(d / 10); return false }
+
+func TestUnconfirmedOrderIsNotReportedAsNotReceived(t *testing.T) {
+	l := newLab(t, &silent{})
+	code, body := l.post(t, "/v1/doors/door_lobby_a/unlock", "{}")
+	if code != 503 || strings.Contains(body, "no recibió") || !strings.Contains(body, "No sabemos si la puerta se abrió") {
+		t.Fatalf("the order may still arrive: %d %s", code, body)
+	}
+}
+
+func TestTwoResidentsAtOnceOpenOnce(t *testing.T) {
+	mq := &silent{}
+	l := newLab(t, mq)
+	c := l.rings.Ring("lab", "tok", "Unidad 12")
+	var wg sync.WaitGroup
+	for range 2 {
+		wg.Add(1)
+		go func() { defer wg.Done(); l.post(t, "/v1/calls/"+c.ID+"/unlock", "{}") }()
+	}
+	wg.Wait()
+	if n := mq.sent.Load(); n != 1 {
+		t.Fatalf("one visit sent %d orders", n)
+	}
+	if got, _ := l.rings.Get(c.ID); got.Status != "ringing" {
+		t.Fatalf("nobody knows that the door opened: %s", got.Status)
+	}
+}
+
+func TestRevokedListIsSentAgainUntilItArrives(t *testing.T) {
+	n := 0
+	untilSent(func() bool { return n < 10 }, time.Millisecond, func() error {
+		if n++; n < 3 {
+			return gate.ErrUnknown
+		}
+		return nil
+	})
+	if n != 3 {
+		t.Fatalf("tried %d times, want 3", n)
 	}
 }

@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/ecdsa"
 	"encoding/json"
+	"errors"
 	"io"
 	"log"
 	"net/http"
@@ -58,9 +59,7 @@ func main() {
 			SetOnConnectHandler(func(c mqtt.Client) {
 				log.Println("mqtt connected")
 				// The broker may have lost the list, or a revocation may have been saved while it was down.
-				if err := publishRevocations(ctx, db, c); err != nil {
-					log.Printf("revocations: %v", err)
-				}
+				go untilSent(c.IsConnectionOpen, 2*time.Second, func() error { return publishRevocations(ctx, db, c) })
 			})
 		mq = mqtt.NewClient(opts)
 		mq.Connect()
@@ -149,18 +148,19 @@ func routes(db *pgxpool.Pool, sess *auth.Store, rings *calls.Store, priv *ecdsa.
 		if _, ok := requireSession(w, r, sess); !ok {
 			return
 		}
-		c, err := rings.Get(r.PathValue("id"))
-		if err != nil {
+		c, err := rings.Take(r.PathValue("id"))
+		if errors.Is(err, calls.ErrNotFound) {
 			httpx.Err(w, r, 404, "not_found", "call")
 			return
 		}
-		if c.Status != "ringing" {
-			httpx.Err(w, r, 409, "call_closed", "La llamada ya terminó. La puerta no se abrió.")
+		if err != nil {
+			httpx.Err(w, r, 409, "call_closed", "La llamada ya terminó o ya la están atendiendo. Esta orden no se envió.")
 			return
 		}
-		// The visitor page says "Puerta abierta" on "answered", so send the order first.
+		// The visitor page says to try the door on "answered", so send the order first.
 		if err := gate.SendCommand(mq, gatewayBase, gate.Command{Cmd: "unlock", Door: "door_lobby_a"}); err != nil {
-			httpx.Err(w, r, 503, "mqtt", "La puerta no recibió la orden: "+err.Error())
+			_, _ = rings.Set(c.ID, "ringing")
+			httpx.Err(w, r, 503, "mqtt", notOpened(err))
 			return
 		}
 		c, err = rings.Set(c.ID, "answered")
@@ -240,7 +240,10 @@ func routes(db *pgxpool.Pool, sess *auth.Store, rings *calls.Store, priv *ecdsa.
 			return
 		}
 		if err := publishRevocations(r.Context(), db, mq); err != nil {
-			httpx.Err(w, r, 503, "mqtt", "La revocación quedó guardada, pero la puerta todavía no la recibe: el pase aún puede abrir. "+err.Error())
+			if mq != nil {
+				go untilSent(mq.IsConnectionOpen, 2*time.Second, func() error { return publishRevocations(context.Background(), db, mq) })
+			}
+			httpx.Err(w, r, 503, "mqtt", "La revocación quedó guardada, pero no sabemos si llegó a la puerta: el pase aún puede abrir. "+err.Error())
 			return
 		}
 		httpx.JSON(w, r, 200, map[string]any{"revoked": jti})
@@ -267,7 +270,7 @@ func routes(db *pgxpool.Pool, sess *auth.Store, rings *calls.Store, priv *ecdsa.
 			return
 		}
 		if err := gate.SendCommand(mq, gatewayBase, gate.Command{Cmd: "unlock", Door: door}); err != nil {
-			httpx.Err(w, r, 503, "mqtt", "La puerta no recibió la orden: "+err.Error())
+			httpx.Err(w, r, 503, "mqtt", notOpened(err))
 			return
 		}
 		httpx.JSON(w, r, 202, map[string]any{"accepted": true, "door": door})
@@ -306,6 +309,26 @@ func routes(db *pgxpool.Pool, sess *auth.Store, rings *calls.Store, priv *ecdsa.
 	mux.Handle("GET /admin/", http.StripPrefix("/admin/", http.FileServer(http.Dir(filepath.Join(web, "admin")))))
 	mux.Handle("/", http.FileServer(http.Dir(filepath.Join(web, "visitor"))))
 	return mux
+}
+
+// notOpened tells an order that never left from one that may still open the door.
+func notOpened(err error) string {
+	if errors.Is(err, gate.ErrDown) {
+		return "La puerta no recibió la orden: " + err.Error()
+	}
+	return "No sabemos si la puerta se abrió: " + err.Error() + ". Mire la puerta y espere 15 segundos antes de volver a intentarlo."
+}
+
+// untilSent tries again while the connection lasts; the next connection starts its own.
+func untilSent(open func() bool, wait time.Duration, send func() error) {
+	for open() {
+		err := send()
+		if err == nil {
+			return
+		}
+		log.Printf("revocations: %v", err)
+		time.Sleep(wait)
+	}
 }
 
 var revocationsMu sync.Mutex

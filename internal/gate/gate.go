@@ -9,8 +9,15 @@ import (
 	mqtt "github.com/eclipse/paho.mqtt.golang"
 )
 
-// ErrDown means the message did not reach the broker, so no door will act on it.
-var ErrDown = errors.New("sin conexión con la puerta")
+var (
+	// ErrDown means the message never left, so no door will act on it.
+	ErrDown = errors.New("sin conexión con la puerta")
+	// ErrUnknown means it left and nobody confirmed it: the door may still act on it.
+	ErrUnknown = errors.New("nadie confirmó el mensaje")
+)
+
+// ackWait is how long the broker has to confirm a message.
+var ackWait = 5 * time.Second
 
 func Base(site, gateway string) string { return "sites/" + site + "/gateways/" + gateway }
 
@@ -24,8 +31,11 @@ type Command struct {
 	SentAt int64  `json:"sent_at_ms"`
 }
 
+// Stale is also true for an order from the future: with the clocks that far apart,
+// nothing tells a fresh order from one that waited in a network cut.
 func (c Command) Stale(now time.Time) bool {
-	return now.UnixMilli()-c.SentAt > int64(c.TTL)*1000
+	age, ttl := now.UnixMilli()-c.SentAt, int64(c.TTL)*1000
+	return age > ttl || age < -ttl
 }
 
 // Revocation travels in one retained list, so a gateway that was off gets it on connecting.
@@ -53,8 +63,8 @@ func send(c mqtt.Client, topic string, retained bool, v any) error {
 		return err
 	}
 	tok := c.Publish(topic, 1, retained, b)
-	if !tok.WaitTimeout(5 * time.Second) {
-		return ErrDown
+	if !tok.WaitTimeout(ackWait) || tok.Error() != nil {
+		return ErrUnknown
 	}
-	return tok.Error()
+	return nil
 }

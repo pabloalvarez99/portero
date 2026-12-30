@@ -71,7 +71,7 @@ class ResidentViewModel : ViewModel() {
 
     fun unlock() = run("Abriendo puerta…") {
         api.unlock()
-        _ui.value = _ui.value.copy(status = "Puerta: comando enviado (15 s)")
+        _ui.value = _ui.value.copy(status = "Orden enviada: mire si la puerta se abrió. Si no abre en 15 s, intente de nuevo; si nunca abre, avise para que revisen la hora de los equipos")
     }
 
     fun invite() = run("Emitiendo pase…") {
@@ -82,7 +82,7 @@ class ResidentViewModel : ViewModel() {
     fun revoke() = run("Revocando…") {
         val jti = _ui.value.invite?.jti ?: return@run
         api.revoke(jti)
-        _ui.value = _ui.value.copy(invite = null, status = "Pase revocado")
+        _ui.value = _ui.value.copy(invite = null, status = "Pase revocado. Si el equipo de la puerta está sin conexión, el pase puede abrir hasta que vuelva a conectarse")
     }
 
     fun loadDirectory() = run("Directorio…") {
@@ -94,7 +94,7 @@ class ResidentViewModel : ViewModel() {
         val n = api.ringing().size
         _ui.value = _ui.value.copy(status = if (n == 0) "Sin llamadas" else "$n visita(s) en el hall — use Abrir puerta o Atender")
         api.ringing().firstOrNull()?.let { api.answerCall(it.getString("id")) }
-        if (n > 0) _ui.value = _ui.value.copy(status = "Visita atendida · puerta enviada")
+        if (n > 0) _ui.value = _ui.value.copy(status = "Visita atendida · orden enviada: mire si la puerta se abrió")
     }
 
     private fun run(msg: String, block: () -> Unit) {

@@ -25,6 +25,14 @@ pase() {
   local r; r=$(post /v1/invites '{"site_id":"site_lab","doors":["door_lobby_a"],"zn":["lobby-main"]}')
   jti=$(campo jti <<<"$r"); jws=$(campo fragment_url <<<"$r"); jws=${jws#*#}
 }
+rechazado() { registro | grep -q "revoked $jti\$"; }
+# Que no abra no basta: el equipo pudo estar sordo. Tiene que haberlo leído y rechazado por revocado.
+revocado_no_abre() {
+  for _ in $(seq 10); do presentar; { rechazado || abrio_con "$jti"; } && break; done
+  if abrio_con "$jti"; then mal "abrió un pase revocado: $1"
+  elif rechazado; then bien "revocado no abre: $1"
+  else mal "el equipo de la puerta no evaluó el pase: $1"; fi
+}
 presentar() { post /v1/lab/present-qr "{\"jws\":\"$jws\"}" >/dev/null; sleep 2; }
 
 docker compose up --build -d
@@ -37,17 +45,19 @@ abrio_con "$jti" && bien "un pase vigente abre" || mal "un pase vigente no abri�
 
 pase; post "/v1/invites/$jti/revoke" '{}' >/dev/null; sleep 1
 docker compose restart edge; esperar 30 abrir || mal "la puerta no volvió tras reiniciar su equipo"
-presentar
-abrio_con "$jti" && mal "un pase revocado abrió después de reiniciar el equipo de la puerta" || bien "revocado sigue revocado tras reiniciar"
+revocado_no_abre "tras reiniciar el equipo de la puerta"
 
 pase; docker compose stop edge
 post "/v1/invites/$jti/revoke" '{}' >/dev/null
 docker compose start edge; esperar 30 abrir || mal "la puerta no volvió tras encender su equipo"
-presentar
-abrio_con "$jti" && mal "abrió un pase revocado mientras el equipo de la puerta estaba apagado" || bien "revocado con el equipo apagado no abre"
+revocado_no_abre "revocado con el equipo de la puerta apagado"
 
 docker compose restart emqx
 esperar 60 abrir && bien "la puerta responde tras reiniciar el broker" || mal "la puerta quedó sorda tras reiniciar el broker"
+pase; post "/v1/invites/$jti/revoke" '{}' >/dev/null
+revocado_no_abre "tras reiniciar el broker"
+pase; for _ in $(seq 10); do presentar; abrio_con "$jti" && break; done
+abrio_con "$jti" && bien "un pase vigente abre tras reiniciar el broker" || mal "un pase vigente no abrió tras reiniciar el broker"
 
 echo "fallos: $fallos"
 [ "$fallos" = 0 ]

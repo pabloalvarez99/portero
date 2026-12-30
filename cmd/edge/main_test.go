@@ -96,6 +96,18 @@ func order(t *testing.T, c mqtt.Client, cmd gate.Command) {
 	}
 }
 
+// list sends the revoked passes, none by default, as the API does on connecting.
+func list(t *testing.T, c mqtt.Client, jtis ...string) {
+	t.Helper()
+	l := []gate.Revocation{}
+	for _, j := range jtis {
+		l = append(l, gate.Revocation{JTI: j, Exp: time.Now().Add(time.Hour).Unix()})
+	}
+	if err := gate.SendRevocations(c, base, l); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func setup(t *testing.T) (addr, db string, key *ecdsa.PrivateKey, stopBroker func()) {
 	t.Helper()
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
@@ -114,6 +126,7 @@ func TestRevokedPassStaysRevokedAfterRestart(t *testing.T) {
 	stop := edge(t, addr, db, key, d)
 	waitListening()
 	c := api(t, addr)
+	list(t, c)
 	order(t, c, gate.Command{Cmd: "qr", JWS: pass(t, key, "good")})
 	d.wantOpen(t, "a valid pass must work")
 	if err := gate.SendRevocations(c, base, []gate.Revocation{{JTI: "bad", Exp: time.Now().Add(time.Hour).Unix()}}); err != nil {
@@ -130,6 +143,7 @@ func TestRevokedPassStaysRevokedAfterRestart(t *testing.T) {
 	edge(t, addr2, db, key, d)
 	waitListening()
 	c2 := api(t, addr2)
+	list(t, c2)
 	order(t, c2, gate.Command{Cmd: "qr", JWS: pass(t, key, "bad")})
 	d.wantClosed(t, "revoked before the restart")
 	order(t, c2, gate.Command{Cmd: "qr", JWS: pass(t, key, "good-2")})
@@ -173,4 +187,26 @@ func TestLateOrderDoesNotOpenTheDoor(t *testing.T) {
 	d.wantClosed(t, "the order was 16 s old")
 	order(t, c, gate.Command{Cmd: "unlock"})
 	d.wantOpen(t, "a fresh order")
+}
+
+// A broker that lost its list cannot say which passes were revoked while the gateway was off.
+func TestNoPassIsReadBeforeTheRevokedList(t *testing.T) {
+	addr, db, key, _ := setup(t)
+	d := newDoor()
+	edge(t, addr, db, key, d)
+	waitListening()
+	c := api(t, addr)
+	order(t, c, gate.Command{Cmd: "qr", JWS: pass(t, key, "maybe-revoked")})
+	d.wantClosed(t, "the list has not arrived")
+	order(t, c, gate.Command{Cmd: "unlock"})
+	d.wantOpen(t, "a resident can still open")
+	list(t, c, "other")
+	order(t, c, gate.Command{Cmd: "qr", JWS: pass(t, key, "maybe-revoked")})
+	d.wantOpen(t, "the list arrived and does not name it")
+}
+
+func TestOrderFromAClockFarAheadIsDropped(t *testing.T) {
+	if !(gate.Command{TTL: 15, SentAt: time.Now().Add(time.Hour).UnixMilli()}).Stale(time.Now()) {
+		t.Fatal("an order dated an hour ahead cannot be told from a late one")
+	}
 }

@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"log"
 	"os"
+	"sync/atomic"
 	"time"
 
 	mqtt "github.com/eclipse/paho.mqtt.golang"
@@ -53,16 +54,22 @@ func main() {
 
 func start(broker, site, id string, pub *ecdsa.PublicKey, skew time.Duration, led *replay.Ledger, drv hardwarehal.AccessHardwareDriver) mqtt.Client {
 	base := gate.Base(site, id)
+	// Whether the list of revoked passes arrived on this connection. Without it a pass revoked
+	// while this gateway was off would still open, so passes are refused; orders still work.
+	var listed atomic.Bool
 	onRevocations := func(_ mqtt.Client, m mqtt.Message) {
 		var list []gate.Revocation
 		if err := json.Unmarshal(m.Payload(), &list); err != nil {
-			log.Println("revocations", err)
+			listed.Store(false)
+			log.Println("revocations not read, passes refused:", err)
 			return
 		}
 		if err := led.Revoke(context.Background(), list); err != nil {
-			log.Println("revocations", err)
+			listed.Store(false)
+			log.Println("revocations not saved, passes refused:", err)
 			return
 		}
+		listed.Store(true)
 		log.Println("revocations saved", len(list))
 	}
 	onCommand := func(_ mqtt.Client, m mqtt.Message) {
@@ -72,7 +79,7 @@ func start(broker, site, id string, pub *ecdsa.PublicKey, skew time.Duration, le
 			return
 		}
 		if cmd.Stale(time.Now()) {
-			log.Println("stale command dropped", cmd.Cmd, cmd.Door)
+			log.Printf("stale command dropped %s %s: sent %d ms ago by the server's clock; if every order is dropped, set both clocks", cmd.Cmd, cmd.Door, time.Now().UnixMilli()-cmd.SentAt)
 			return
 		}
 		ctx := context.Background()
@@ -85,14 +92,19 @@ func start(broker, site, id string, pub *ecdsa.PublicKey, skew time.Duration, le
 			relay, _ := hardwarehal.RelayFor(cmd.Door)
 			log.Println("unlock pulsed", cmd.Door, "relay", relay)
 		case "qr":
+			if !listed.Load() {
+				log.Println("pass refused: the list of revoked passes has not arrived")
+				return
+			}
 			handleQR(ctx, cmd.JWS, cmd.Door, pub, skew, led, drv)
 		}
 	}
 	opts := mqtt.NewClientOptions().AddBroker(broker).SetClientID(id).
 		SetConnectRetry(true).SetConnectRetryInterval(time.Second).SetMaxReconnectInterval(10 * time.Second).
 		// The broker forgets subscriptions when the connection drops, so subscribe on every
-		// connection. Revocations go first: no pass is read before the list arrives.
+		// connection.
 		SetOnConnectHandler(func(c mqtt.Client) {
+			listed.Store(false)
 			for _, s := range []struct {
 				topic string
 				h     mqtt.MessageHandler
@@ -115,8 +127,11 @@ func handleQR(ctx context.Context, tok, door string, pub *ecdsa.PublicKey, skew 
 		log.Println("qr verify", err)
 		return
 	}
-	if revoked, err := led.Revoked(ctx, c.ID); err != nil || revoked {
-		log.Println("revoked", c.ID, err)
+	if revoked, err := led.Revoked(ctx, c.ID); err != nil {
+		log.Println("revocations not read, pass refused:", err)
+		return
+	} else if revoked {
+		log.Println("revoked", c.ID)
 		return
 	}
 	okDoor := false

@@ -19,7 +19,13 @@ Manual largo, en español, para comité / residente / visitante / electricista: 
 9. **Precio de lista:** **CLP 2.900** / departamento / mes (mín. 20) + CLP 250.000 puesta en marcha. Hardware aparte. `docs/pricing.md`.
 10. **Siguiente:** permiso del comité por escrito. No más pantallas en el emulador hasta que un portón real tenga placa.
 
-**Comprobar que funciona:** `test/laboratorio.sh` prende todo, crea pases, los revoca y verifica qué abre la puerta. Si la app responde que la puerta no recibió la orden o la revocación, créele: vuelve a intentarlo o avisa al conserje.
+**Comprobar que funciona:** `test/laboratorio.sh` prende todo, crea pases, los revoca y verifica qué abre la puerta. Lo que dice la app y lo que falta saber:
+
+- «No recibió la orden»: no salió nada; vuelve a intentarlo o avisa al conserje.
+- «No sabemos si la puerta se abrió»: la orden salió y nadie la confirmó. Mira la puerta y espera 15 segundos antes de repetir.
+- «Pase revocado»: el servidor lo avisó. Si el equipo de la puerta está sin conexión, el pase puede abrir hasta que vuelva a conectarse.
+- El equipo de la puerta no acepta pases hasta recibir la lista de revocados; abrir desde la app sí funciona.
+- Una orden dura 15 segundos. Si la hora del servidor y la del equipo de la puerta difieren en más de eso, la puerta no abre y la app no se entera: deja los dos con hora automática (NTP) y busca «stale command dropped» en `docker compose logs edge`.
 
 ---
 
