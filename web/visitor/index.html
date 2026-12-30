@@ -56,7 +56,8 @@ if (hash) {
     const t = setInterval(async () => {
       const s = await fetch('/v1/public/calls/' + c.id).then(r => r.json());
       const st = s.data && s.data.status;
-      if (st === 'answered') { clearInterval(t); callEl.innerHTML = '<div class="card">Puerta abierta. Pase.</div>'; }
+      if (st === 'answered') { clearInterval(t); callEl.innerHTML = '<div class="card">Le abrieron: pruebe la puerta. Si no abre, llame de nuevo.</div>'; }
+      if (st === 'unknown') { clearInterval(t); callEl.innerHTML = '<div class="card">No sabemos si la puerta se abrió: pruébela. Si no abre, llame de nuevo.</div>'; }
       if (st === 'declined' || st === 'expired') { clearInterval(t); callEl.innerHTML = '<div class="card">Sin respuesta. Intente de nuevo.</div>'; }
     }, 1500);
   }

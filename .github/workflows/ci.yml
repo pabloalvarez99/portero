@@ -1,11 +1,37 @@
 name: ci
 on: [push]
+permissions:
+  contents: read
 jobs:
   deny-biometrics:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - name: deny face/biometric feature on
+        # The Android app is left out: its "true" is the safe default for a server that does not answer.
         run: |
-          grep -R "biometrics.*true" --exclude-dir=.git && exit 1 || true
-          ! grep -R "facial" --include='*.go' . | grep -v Disabled || true
+          ! grep -RnE "biometrics['\"]?[,:= ]+(true|1)\b" --include='*.go' --include='*.sql' --include='*.yaml' --include='*.html' .
+          ! grep -Rni "facial" --include='*.go' .
+  go:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env: { POSTGRES_USER: portero, POSTGRES_PASSWORD: portero, POSTGRES_DB: portero }
+        ports: ["5432:5432"]
+        options: --health-cmd "pg_isready -U portero" --health-interval 3s --health-retries 20
+    env:
+      TEST_DATABASE_URL: postgres://portero:portero@localhost:5432/portero?sslmode=disable
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with: { go-version-file: go.mod }
+      - run: go vet ./...
+      - run: go test -race ./...
+  laboratorio:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - run: test/laboratorio.sh

@@ -19,6 +19,15 @@ Manual largo, en español, para comité / residente / visitante / electricista: 
 9. **Precio de lista:** **CLP 2.900** / departamento / mes (mín. 20) + CLP 250.000 puesta en marcha. Hardware aparte. `docs/pricing.md`.
 10. **Siguiente:** permiso del comité por escrito. No más pantallas en el emulador hasta que un portón real tenga placa.
 
+**Comprobar que funciona:** `test/laboratorio.sh` prende todo, crea pases, los revoca y verifica qué abre la puerta. Lo que dice la app y lo que falta saber:
+
+- «El equipo de la puerta confirmó la apertura»: el equipo recibió la orden y activó la cerradura. No mide si alguien pasó.
+- «La puerta no se abrió»: el equipo no respondió. Esa orden ya no abrirá más tarde; se puede repetir.
+- «No sabemos si la puerta se abrió»: el equipo recibió la orden y no dijo cómo terminó, o se cortó la conexión. Mira la puerta antes de repetir.
+- «Pase revocado»: el equipo de la puerta lo guardó en su disco. Si no lo confirma, la app avisa que el pase aún puede abrir y el servidor lo sigue enviando.
+- Al conectarse, el equipo pide la lista de revocados y no acepta pases hasta recibirla; abrir desde la app sí funciona.
+- Las órdenes no dependen de la hora de los equipos. El vencimiento de los pases sí: deja el servidor y el equipo de la puerta con hora automática (NTP).
+
 ---
 
 ## Glosario de una línea

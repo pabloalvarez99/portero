@@ -7,6 +7,8 @@ import (
 	"time"
 
 	_ "modernc.org/sqlite"
+
+	"github.com/portero/portero/internal/gate"
 )
 
 var (
@@ -26,6 +28,9 @@ func Open(path string, ttl time.Duration) (*Ledger, error) {
 	if err != nil {
 		return nil, err
 	}
+	// One connection: with two, a write that finds the file busy fails, and a pass already
+	// used could stay unmarked.
+	db.SetMaxOpenConns(1)
 	_, err = db.Exec(`CREATE TABLE IF NOT EXISTS jti (
 		jti TEXT PRIMARY KEY,
 		uses INT NOT NULL DEFAULT 0,
@@ -33,7 +38,8 @@ func Open(path string, ttl time.Duration) (*Ledger, error) {
 		state TEXT NOT NULL,
 		pending_until INTEGER,
 		contact_faulted INT NOT NULL DEFAULT 0
-	)`)
+	);
+	CREATE TABLE IF NOT EXISTS revoked (jti TEXT PRIMARY KEY, exp INTEGER NOT NULL)`)
 	if err != nil {
 		return nil, err
 	}
@@ -94,4 +100,27 @@ func (l *Ledger) Rollback(ctx context.Context, jti string) error {
 	return err
 }
 
+// Revoke saves revoked passes on disk, so a restart does not make them valid again.
+func (l *Ledger) Revoke(ctx context.Context, list []gate.Revocation) error {
+	tx, err := l.DB.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	for _, r := range list {
+		if _, err := tx.ExecContext(ctx, `INSERT INTO revoked(jti,exp) VALUES(?,?) ON CONFLICT(jti) DO NOTHING`, r.JTI, r.Exp); err != nil {
+			return err
+		}
+	}
+	// A pass that expired a day ago is refused by its own date.
+	if _, err := tx.ExecContext(ctx, `DELETE FROM revoked WHERE exp < ?`, time.Now().Add(-24*time.Hour).Unix()); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
 
+func (l *Ledger) Revoked(ctx context.Context, jti string) (bool, error) {
+	var n int
+	err := l.DB.QueryRowContext(ctx, `SELECT count(*) FROM revoked WHERE jti=?`, jti).Scan(&n)
+	return n > 0, err
+}
